@@ -171,3 +171,29 @@ func TestDiffRollups(t *testing.T) {
 		t.Errorf("changed rollup = %+v", c)
 	}
 }
+
+// TestComputesNamingRollupsWarn checks a computed property naming a
+// rollup, as a whole token, is a warning on it naming the rollup, and
+// longer names or variables that only start with it aren't.
+func TestComputesNamingRollupsWarn(t *testing.T) {
+	spec, issues := Parse(`kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    latestReleaseAtUTC: {type: string}
+    latestReleaseAt: {type: string, format: date-time, rollup: {query: {blueprint: release}, max: releasedAt}}
+    releaseState: {type: string, compute: 'if .latestReleaseAt == null then "never" else "released" end'}
+    shifted: {type: string, compute: .latestReleaseAtUTC}
+    bound: {type: string, compute: '. as $latestReleaseAt | .title'}
+`)
+	if len(spec.Properties) != 5 || HasErrors(issues) {
+		t.Fatalf("issues = %+v, want warnings only", issues)
+	}
+	want := Issue{
+		Severity: SeverityWarning, Path: "spec.properties.releaseState.compute", Line: 7,
+		Message: "reads rollup latestReleaseAt, which computed properties can't see yet: it reads empty",
+	}
+	if len(issues) != 1 || issues[0] != want {
+		t.Errorf("issues = %+v, want only %+v", issues, want)
+	}
+}

@@ -221,6 +221,7 @@ func Parse(source string) (Spec, []Issue) {
 	}
 	p.checkNames(spec)
 	p.checkRollups(spec)
+	p.checkComputesOfRollups(spec)
 
 	return spec, p.Issues
 }
