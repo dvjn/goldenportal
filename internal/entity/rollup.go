@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,12 +126,29 @@ type rolledUp struct {
 	// date is the format a timestamp is stored in, or "" to store the
 	// value as it is.
 	date string
+	// grouped, in place of sql, works the rollup out for a batch's
+	// entities at once: a query giving key, the identifier of each with
+	// related entities, and v, its value. empty is the value of one with
+	// none, or "" for nothing to store.
+	grouped, empty string
 }
 
+// groupRollups says whether rollups of the entities related to the one
+// they're for are worked out in one grouped scan per batch; tests turn it
+// off to compare with a subquery per entity.
+var groupRollups = true
+
+// rollupBatch names the batch of entities a refresh reads. A grouped
+// rollup reads every entity of the blueprint it queries that meets the
+// rest of its filter, and keeps those related to the batch's: one pass
+// per batch costs less than probing the relations index once per entity.
+const rollupBatch = "batch"
+
 // rollup is SQL for a rollup's value for the entity aliased parentAlias, a
-// scalar subquery giving jsonb, null for nothing to store. s is the
-// blueprint the rollup is on. Its arguments add to c's.
-func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err error) {
+// scalar subquery giving jsonb, null for nothing to store, or when the
+// rollup reads the entities related to it, a grouped query of the batch's
+// values. s is the blueprint the rollup is on. Its arguments add to c's.
+func (c *compiler) rollup(s Schema, prop blueprint.Property) (rolledUp, error) {
 	r := prop.Rollup
 	target, ok := s.Blueprints[r.Query.Blueprint]
 	if r.Query.Blueprint == s.Blueprint.Identifier {
@@ -139,28 +157,69 @@ func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err er
 	if !ok {
 		return rolledUp{}, fmt.Errorf("%s rolls up %s, which isn't published", prop.ID, r.Query.Blueprint)
 	}
-	rc := &compiler{
-		spec: target, specs: s.Blueprints, ladders: s.Ladders, strict: c.strict, args: c.args,
-		outer: &outerScope{spec: s.Blueprint, alias: parentAlias}, reads: c.reads,
-	}
-	// A rollup that doesn't compile adds no arguments, so the rest of the
-	// statement still numbers its own right.
-	defer func() {
-		if err == nil {
-			c.args = rc.args
-		}
-	}()
-
-	where := "e.blueprint_id = " + BlueprintID(target)
 	values := outerValues(r)
-	if f := widget.BindData(r.Query.Filter, values); f != nil {
+	f, share := widget.BindData(r.Query.Filter, values), widget.BindData(r.Share, values)
+	// Each form adds arguments of its own, and only the one used numbers
+	// into the statement. A rollup that doesn't compile adds none, so the
+	// rest of the statement still numbers its own right.
+	form := func(reads refs) *compiler {
+		return &compiler{
+			spec: target, specs: s.Blueprints, ladders: s.Ladders, strict: c.strict, args: slices.Clone(c.args),
+			outer: &outerScope{spec: s.Blueprint, alias: parentAlias}, reads: reads,
+		}
+	}
+	read := refs{}
+	each := form(read)
+	value, err := each.rolledUp(target, r, f, share, nil)
+	for ref := range read {
+		c.reads.add(ref)
+	}
+	if err != nil {
+		return rolledUp{}, err
+	}
+	relation, rest, ok := relatedToParent(target, f)
+	// A scorecard's results are read by the entity they're of, so a rollup
+	// reading them keeps to a subquery for each.
+	if ok && groupRollups && !containsOuter(share) && !slices.ContainsFunc(sortedRefs(read), func(ref Ref) bool { return ref.Scorecard != "" }) {
+		all := form(nil)
+		if grouped, err := all.rolledUp(target, r, rest, share, &relation); err == nil {
+			grouped.grouped, grouped.sql = grouped.sql, ""
+			// Counting none is 0, where the other ops have nothing to store.
+			if op, _ := r.Op(); op == widget.OpCount || op == widget.OpDistinct {
+				grouped.empty = "'0'::jsonb"
+			}
+			c.args = all.args
+			return grouped, nil
+		}
+	}
+	c.args = each.args
+
+	return value, nil
+}
+
+// rolledUp is SQL for a rollup of target's entities meeting f, with share
+// bound: for the entity aliased parentAlias, or with relation, grouped by
+// the entities of the batch it relates them to.
+func (rc *compiler) rolledUp(target blueprint.Spec, r *blueprint.Rollup, f, share *Filter, relation *blueprint.Property) (rolledUp, error) {
+	where := "e.blueprint_id = " + BlueprintID(target)
+	if f != nil {
 		condition, err := rc.compile(*f, 1)
 		if err != nil {
 			return rolledUp{}, err
 		}
 		where += " AND " + condition
 	}
-	of := func(value string) string { return "(SELECT " + value + rc.from() + " WHERE " + where + ")" }
+	var key, keys string
+	if relation != nil {
+		key, keys = relatedKey(*relation)
+		where += " AND " + key + " IN (SELECT identifier FROM " + rollupBatch + ")"
+	}
+	of := func(value string) string {
+		if relation != nil {
+			return "SELECT " + key + " AS key, " + value + " AS v" + rc.from() + keys + " WHERE " + where + " GROUP BY " + key
+		}
+		return "(SELECT " + value + rc.from() + " WHERE " + where + ")"
+	}
 
 	op, path := r.Op()
 	switch op {
@@ -176,8 +235,12 @@ func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err er
 		if by.many || (by.kind != kindDate && by.kind != "number" && by.kind != "integer") {
 			return rolledUp{}, fmt.Errorf("by says which entity is the latest by a date or number, and %s is neither", r.By)
 		}
-		return rolledUp{sql: "(SELECT " + fld.json() + rc.from() + " WHERE " + where +
-			" ORDER BY " + by.sortKey() + " DESC NULLS LAST, e.identifier DESC LIMIT 1)"}, nil
+		order := by.sortKey() + " DESC NULLS LAST, e.identifier DESC"
+		if relation != nil {
+			return rolledUp{sql: "SELECT DISTINCT ON (" + key + ") " + key + " AS key, " + fld.json() + " AS v" + rc.from() + keys +
+				" WHERE " + where + " ORDER BY " + key + ", " + order}, nil
+		}
+		return rolledUp{sql: "(SELECT " + fld.json() + rc.from() + " WHERE " + where + " ORDER BY " + order + " LIMIT 1)"}, nil
 	case widget.OpMin, widget.OpMax:
 		fld, err := rc.field(path)
 		if err != nil {
@@ -191,7 +254,7 @@ func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err er
 			return rolledUp{sql: of("to_jsonb(" + op + "(" + fld.time() + "))"), date: format}, nil
 		}
 	}
-	aggregate, err := aggregateSQL(rc, Aggregate{Op: op, Path: path, Share: widget.BindData(r.Share, values)})
+	aggregate, err := aggregateSQL(rc, Aggregate{Op: op, Path: path, Share: share})
 	if err != nil {
 		return rolledUp{}, err
 	}
@@ -200,6 +263,70 @@ func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err er
 	}
 
 	return rolledUp{sql: of("to_jsonb((" + aggregate + ")::float8)")}, nil
+}
+
+// relatedToParent finds in a rollup's filter, alone or among those it ANDs,
+// a relation of target's compared with $entity, and the rest of the
+// filter, nil for none. When nothing else compares with $entity, the
+// rollup can be worked out for many entities at once, grouped by the
+// relation.
+func relatedToParent(target blueprint.Spec, f *Filter) (blueprint.Property, *Filter, bool) {
+	if f == nil || len(f.Or) > 0 {
+		return blueprint.Property{}, nil, false
+	}
+	parts := []Filter{*f}
+	if len(f.And) > 0 {
+		parts = f.And
+	}
+	at := slices.IndexFunc(parts, func(part Filter) bool {
+		prop, ok := target.Property(part.Property)
+		outer, isOuter := part.Value.(Outer)
+		return ok && prop.IsRelation() && prop.Lookup == "" && part.Op == OpEq && isOuter && outer.Path == "identifier" &&
+			part.Values == nil && part.ValuesFrom == "" && len(part.And) == 0 && len(part.Or) == 0 && part.Not == nil
+	})
+	if at < 0 {
+		return blueprint.Property{}, nil, false
+	}
+	relation, _ := target.Property(parts[at].Property)
+	rest := slices.Delete(slices.Clone(parts), at, at+1)
+	if slices.ContainsFunc(rest, func(part Filter) bool { return containsOuter(&part) }) {
+		return blueprint.Property{}, nil, false
+	}
+	switch len(rest) {
+	case 0:
+		return relation, nil, true
+	case 1:
+		return relation, &rest[0], true
+	}
+
+	return relation, &Filter{And: rest}, true
+}
+
+// containsOuter reports whether a filter compares with $entity anywhere.
+func containsOuter(f *Filter) bool {
+	if f == nil {
+		return false
+	}
+	if isOuter(f.Value) || slices.ContainsFunc(f.Values, isOuter) || containsOuter(f.Not) {
+		return true
+	}
+
+	return slices.ContainsFunc(append(slices.Clone(f.And), f.Or...), func(part Filter) bool { return containsOuter(&part) })
+}
+
+// relatedKey is SQL for the identifiers an entity, e, relates to through
+// relation, as key, and what it adds to the FROM to read them. They're the
+// entities a containment of $entity matches: the one a relation names,
+// or each one a many-relation lists, once however often it's listed, and
+// no other kind of value.
+func relatedKey(relation blueprint.Property) (key, from string) {
+	value := "e.relations -> " + quoteLiteral(relation.ID)
+	if !relation.Many {
+		return "(CASE WHEN jsonb_typeof(" + value + ") = 'string' THEN " + value + " #>> '{}' END)", ""
+	}
+
+	return "k.key", "\n\tCROSS JOIN LATERAL (SELECT DISTINCT item #>> '{}' AS key FROM jsonb_array_elements(CASE WHEN jsonb_typeof(" +
+		value + ") = 'array' THEN " + value + " END) item WHERE jsonb_typeof(item) = 'string') k"
 }
 
 // store is the value to store of what the rollup's SQL gave, or nil for
@@ -360,7 +487,7 @@ func compileRollups(s Schema) rollupPlan {
 		return plan
 	}
 	c := s.compiler(false)
-	columns := ""
+	var columns, with, joins string
 	for _, prop := range s.Blueprint.Properties {
 		if prop.Rollup == nil {
 			continue
@@ -372,15 +499,32 @@ func compileRollups(s Schema) rollupPlan {
 		}
 		plan.props = append(plan.props, prop)
 		plan.values = append(plan.values, value)
-		columns += ", " + value.sql
+		if value.grouped == "" {
+			columns += ", " + value.sql
+			continue
+		}
+		name := "g" + strconv.Itoa(len(plan.props))
+		with += ",\n" + name + " AS (" + value.grouped + ")"
+		joins += "\n\tLEFT JOIN " + name + " ON " + name + ".key = parent.identifier"
+		if value.empty != "" {
+			columns += ", coalesce(" + name + ".v, " + value.empty + ")"
+		} else {
+			columns += ", " + name + ".v"
+		}
 	}
 	after, limit := c.arg(""), c.arg(0)
 	plan.after, plan.limit = len(c.args)-2, len(c.args)-1
-	plan.read = `SELECT parent.id, parent.identifier` + columns + `
-	FROM entities parent
+	// Grouped rollups keep what relates to the batch's entities, and the
+	// others read its rows' fields for $entity.
+	plan.read = `WITH ` + rollupBatch + ` AS (
+	SELECT * FROM entities parent
 	WHERE parent.blueprint_id = ` + BlueprintID(s.Blueprint) + ` AND parent.identifier > ` + after + `
 	ORDER BY parent.identifier
-	LIMIT ` + limit
+	LIMIT ` + limit + `
+)` + with + `
+SELECT parent.id, parent.identifier` + columns + `
+	FROM ` + rollupBatch + ` parent` + joins + `
+	ORDER BY parent.identifier`
 	plan.args = c.args
 
 	return plan
