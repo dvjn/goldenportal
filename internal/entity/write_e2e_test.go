@@ -309,3 +309,22 @@ func TestReconcileSparesWhatWasSeenOrCameLater(t *testing.T) {
 		t.Fatalf("deleted %d, %v, left %s", deleted, err, f.identifiers())
 	}
 }
+
+// TestDerivedValuesReadAsProperties checks what's worked out from other
+// entities reads beside what connections write, and a connection's write
+// leaves it be.
+func TestDerivedValuesReadAsProperties(t *testing.T) {
+	f := newStoreFixture(t)
+	f.write(f.mine, entityWrite("api", "API", map[string]any{"tier": 1.0}))
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE entities SET derived = '{"releases": 3}' WHERE identifier = 'api'`); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.mine, entityWrite("api", "API", map[string]any{"tier": 2.0}))
+	e, err := f.store.Get(t.Context(), "service", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Properties["releases"] != 3.0 || e.Properties["tier"] != 2.0 {
+		t.Errorf("properties = %v, want the derived releases beside the written tier", e.Properties)
+	}
+}
