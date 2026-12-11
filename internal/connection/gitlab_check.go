@@ -74,7 +74,7 @@ func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckR
 	}
 	if len(paid) > 0 {
 		warnings = append(warnings, fmt.Sprintf("The token can't read %s of %s; they take "+gitlabPaidNeeds+". "+
-			"Syncs keep what they read of them before.", sentenceList(paid), check.project["path_with_namespace"]))
+			"Syncs keep what they read of them before, and list them in each project's _unreadable.", sentenceList(paid), check.project["path_with_namespace"]))
 	}
 	for _, warning := range warnings {
 		request.Warn(warning)

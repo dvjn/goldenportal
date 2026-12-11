@@ -230,7 +230,7 @@ func startSync(ctx context.Context, db TxDB, identifier string, asked Run, only 
 		return nil, err
 	}
 	request := PullRequest{
-		Resources: resources, Cursors: spec.syncCursors(mode, resources, stored, blueprints, longer, history.changes, started), read: newReadLog(),
+		Resources: resources, Mapped: spec.mappedResources(), Cursors: spec.syncCursors(mode, resources, stored, blueprints, longer, history.changes, started), read: newReadLog(),
 	}
 	if len(only) == 0 {
 		request.IngestURL, request.WebhookSecret = IngestURL(identifier), WebhookSecret(identifier)

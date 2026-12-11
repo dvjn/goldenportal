@@ -131,6 +131,9 @@ func pullGitLabAs(t *testing.T, config *GitLabConfig, request PullRequest) (map[
 	if len(request.Resources) == 0 {
 		request.Resources = gitlabResources
 	}
+	if request.Mapped == nil {
+		request.Mapped = request.Resources
+	}
 	if request.Warn == nil {
 		request.Warn = func(string) {}
 	}
@@ -213,7 +216,7 @@ func receiveGitLab(t *testing.T, config *GitLabConfig, event, body string) ([]It
 	if event != "" {
 		header.Set("X-Gitlab-Event", event)
 	}
-	return config.Receive(t.Context(), Request{Resources: config.Receives(), Header: header, Body: []byte(body), WebhookSecret: "webhook-secret"}, false)
+	return config.Receive(t.Context(), Request{Resources: config.Receives(), Mapped: gitlabResources, Header: header, Body: []byte(body), WebhookSecret: "webhook-secret"}, false)
 }
 
 func shortenGitLabWaits(t *testing.T) {
@@ -336,6 +339,17 @@ func TestGitLabPull(t *testing.T) {
 		if got := gitlabField(pulled[c.resource], c.path...); got != gitlabSorted(c.want) {
 			t.Errorf("%s %v = %s, want %s", c.resource, c.path, got, c.want)
 		}
+	}
+	// GitLab refused no project anything, which the sync's own reads say,
+	// without asking again.
+	if slices.ContainsFunc(f.asked(), func(r string) bool { return strings.HasSuffix(r, "/protected_environments?per_page=1") }) {
+		t.Error("asked again whether protected environments can be read")
+	}
+	if bad := slices.ContainsFunc(pulled[gitlabProjects], func(p map[string]any) bool {
+		list, ok := p["_unreadable"].([]any)
+		return !ok || len(list) != 0
+	}); bad {
+		t.Errorf("projects = %v, want each with an empty _unreadable", pulled[gitlabProjects])
 	}
 	// As GitLab gives them, with their rules.
 	if pe := pulled[gitlabProtectedEnvironments]; len(pe) != 1 || valueAt(pe[0], "approval_rules") == nil || pe[0]["deploy_access_levels"] == nil ||
@@ -460,7 +474,7 @@ func TestGitLabPull(t *testing.T) {
 var gitlabAdded = map[string][]string{
 	gitlabMembers: {"group"},
 	gitlabProjects: {
-		"defaultBranch", "ciConfig", "latestPipeline", "files", "mergeChecks", "vulnerabilities", "dependencies",
+		"defaultBranch", "ciConfig", "latestPipeline", "files", "mergeChecks", "vulnerabilities", "dependencies", "unreadable",
 	},
 	gitlabTags:                  {"project"},
 	gitlabMergeRequests:         {"project"},
@@ -749,60 +763,139 @@ func TestGitLabEnabled(t *testing.T) {
 // TestGitLabPullRefusedPaidFeatures checks GitLab refusing a paid feature,
 // for want of the tier or the role, or on an instance without the paid
 // tiers' API, is a refusal settled from the first sync, which keeps what
-// was read of it before and warns rather than fails, while a project gone
-// since it was listed has nothing to read, and any other failure fails it
-// as such.
+// was read of it before, warns rather than fails, and is listed on the
+// project, while a project gone since it was listed has nothing to read,
+// and any other failure fails it as such.
 func TestGitLabPullRefusedPaidFeatures(t *testing.T) {
 	shortenGitLabWaits(t)
 	f := newGitLabFixture(t)
 	_, config := gitlabSpec(t, gitlabProjectYAML("acme/api"), f.url())
-	pullReport := func(resources ...string) Report {
+	both := []string{gitlabProjects, gitlabProtectedEnvironments}
+	mapped := both
+	var report Report
+	pull := func(resources ...string) ([]ScopeFailure, string) {
 		t.Helper()
-		report, err := config.Pull(t.Context(), nil, PullRequest{Resources: resources, Warn: func(string) {}},
-			func(string, []Item) error { return nil })
+		var unreadable []byte
+		request := PullRequest{Resources: resources, Mapped: mapped, Warn: func(string) {}}
+		var err error
+		report, err = config.Pull(t.Context(), nil, request, func(resource string, items []Item) error {
+			if resource == gitlabProjects {
+				unreadable, _ = json.Marshal(items[0].Object.(map[string]any)["_unreadable"])
+			}
+			return nil
+		})
 		if err != nil || len(report.Failed) != 0 {
 			t.Fatalf("report = %+v, err = %v", report, err)
 		}
-		return report
+		return report.ScopeFailures, string(unreadable)
 	}
-	pull := func() []ScopeFailure { return pullReport(gitlabProtectedEnvironments).ScopeFailures }
 	// A refusal warns on the first sync, with what reading them takes.
-	refused := func(report Report) bool {
-		failures := report.ScopeFailures
+	refused := func(failures []ScopeFailure) bool {
 		failed, warning := failureText(report)
 		return len(failures) == 1 && failures[0].Resource == gitlabProtectedEnvironments && failures[0].Scope == "1" && failures[0].Refused &&
 			failed == "" && strings.Contains(warning, "Reading it takes GitLab Premium or Ultimate, and at least the Maintainer role there")
 	}
 	f.answer("/projects/1/protected_environments", gitlabNotFound)
-	if report := pullReport(gitlabProtectedEnvironments); !refused(report) {
-		t.Errorf("not found: failures %+v, want a settled refusal", report.ScopeFailures)
+	if failures, unreadable := pull(both...); !refused(failures) || unreadable != `["protected_environments"]` {
+		t.Errorf("not found: failures %+v, unreadable %s, want a refusal, listed", failures, unreadable)
 	}
 	f.deny("/protected_environments")
-	if report := pullReport(gitlabProtectedEnvironments); !refused(report) {
-		t.Errorf("forbidden: failures %+v, want a settled refusal", report.ScopeFailures)
+	if failures, unreadable := pull(both...); !refused(failures) || unreadable != `["protected_environments"]` {
+		t.Errorf("forbidden: failures %+v, unreadable %s, want a refusal, listed", failures, unreadable)
 	}
-	f.allow()
 	// Refusing any other resource fails the sync until it lasts.
+	f.allow()
 	f.deny("/repository/tags")
-	if failed, warning := failureText(pullReport(gitlabTags)); !strings.Contains(failed, "tags of acme/api") || warning != "" {
+	pull(gitlabTags)
+	if failed, warning := failureText(report); !strings.Contains(failed, "tags of acme/api") || warning != "" {
 		t.Errorf("tags forbidden: failed %q, warning %q, want it failed", failed, warning)
 	}
 	f.allow()
+	f.deny("/protected_environments")
+	// A sync of projects alone says what one of both does, as an event
+	// would, asking for one of them.
+	asked := len(f.asked())
+	if failures, unreadable := pull(gitlabProjects); len(failures) != 0 || unreadable != `["protected_environments"]` ||
+		!slices.Equal(slices.DeleteFunc(f.asked()[asked:], func(r string) bool { return !strings.Contains(r, "protected_environments") }),
+			[]string{"GET /projects/1/protected_environments?per_page=1"}) {
+		t.Errorf("projects alone: failures %+v, unreadable %s, asked %v", failures, unreadable, f.asked()[asked:])
+	}
+	// Without a source of them, they're neither asked for nor listed.
+	mapped = []string{gitlabProjects}
+	asked = len(f.asked())
+	if failures, unreadable := pull(gitlabProjects); len(failures) != 0 || unreadable != "[]" ||
+		slices.ContainsFunc(f.asked()[asked:], func(r string) bool { return strings.Contains(r, "protected_environments") }) {
+		t.Errorf("no source of them: failures %+v, unreadable %s, asked %v", failures, unreadable, f.asked()[asked:])
+	}
+	mapped = both
+	f.allow()
 	f.answer("/projects/1/protected_environments", gitlabNotFound)
 	f.answer("/projects/1", gitlabNotFound)
-	if failures := pull(); len(failures) != 0 {
-		t.Errorf("project gone: failures %+v, want none", failures)
+	if failures, unreadable := pull(both...); len(failures) != 0 || unreadable != "[]" {
+		t.Errorf("project gone: failures %+v, unreadable %s, want neither", failures, unreadable)
 	}
 	// Not found, while the project can't be read again, says nothing of
 	// a refusal.
 	f.answer("/projects/1/protected_environments", gitlabNotFound)
 	f.answer("/projects/1", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
-	if failures := pull(); len(failures) != 1 || failures[0].Refused {
-		t.Errorf("project unread: failures %+v, want a failure that isn't a refusal", failures)
+	if failures, unreadable := pull(both...); len(failures) != 1 || failures[0].Refused || unreadable != "[]" {
+		t.Errorf("project unread: failures %+v, unreadable %s, want a failure that isn't a refusal, not listed", failures, unreadable)
 	}
 	f.answer("/projects/1/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
-	if failures := pull(); len(failures) != 1 || failures[0].Refused {
-		t.Errorf("a server error: failures %+v, want a failure that isn't a refusal", failures)
+	if failures, unreadable := pull(both...); len(failures) != 1 || failures[0].Refused || unreadable != "[]" {
+		t.Errorf("a server error: failures %+v, unreadable %s, want a failure that isn't a refusal, not listed", failures, unreadable)
+	}
+	// A project with CI/CD off has no environments to protect.
+	f.answer("/projects/acme%2Fapi", func(w http.ResponseWriter) {
+		p := gitlabFixtureProject("1")
+		p["builds_access_level"] = "disabled"
+		_ = json.NewEncoder(w).Encode(p)
+	})
+	f.deny("/protected_environments")
+	if failures, unreadable := pull(both...); len(failures) != 0 || unreadable != "[]" {
+		t.Errorf("CI/CD off: failures %+v, unreadable %s, want neither", failures, unreadable)
+	}
+}
+
+// TestGitLabReceiveSaysWhatsUnreadable checks a project read again for an
+// event lists the paid features GitLab refuses it as a sync does, though
+// events never carry them, asking only of those a source reads, and leaving
+// out one GitLab doesn't answer about.
+func TestGitLabReceiveSaysWhatsUnreadable(t *testing.T) {
+	shortenGitLabWaits(t)
+	f := newGitLabFixture(t)
+	_, config := gitlabSpec(t, gitlabYAML, f.url())
+	if slices.Contains(config.Receives(), gitlabProtectedEnvironments) {
+		t.Fatal("events carry protected environments")
+	}
+	push := func(mapped []string) string {
+		t.Helper()
+		body := `{"object_kind": "push", "ref": "refs/heads/main", "after": "ma1n", "project": {"id": 1, "path_with_namespace": "acme/api", "default_branch": "main"}}`
+		items, err := config.Receive(t.Context(), Request{
+			Resources: config.Receives(), Mapped: mapped, Header: http.Header{"X-Gitlab-Event": {"Push Hook"}, "X-Gitlab-Token": {"webhook-secret"}},
+			Body: []byte(body), WebhookSecret: "webhook-secret",
+		}, false)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items = %v, err = %v", items, err)
+		}
+		unreadable, _ := json.Marshal(items[0].Object.(map[string]any)["_unreadable"])
+		return string(unreadable)
+	}
+	if got := push(gitlabResources); got != "[]" {
+		t.Errorf("read: unreadable = %s", got)
+	}
+	f.deny("/protected_environments")
+	if got := push(gitlabResources); got != `["protected_environments"]` {
+		t.Errorf("refused: unreadable = %s", got)
+	}
+	asked := len(f.asked())
+	if got := push([]string{gitlabProjects}); got != "[]" || len(f.sent(http.MethodGet, "/projects/1/protected_environments")) != 2 {
+		t.Errorf("no source of them: unreadable = %s, asked %v", got, f.asked()[asked:])
+	}
+	f.allow()
+	f.answer("/projects/1/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if got := push(gitlabResources); got != "[]" {
+		t.Errorf("unanswered: unreadable = %s", got)
 	}
 }
 
@@ -1150,7 +1243,7 @@ func TestGitLabCheck(t *testing.T) {
 	// A paid feature GitLab refuses is a warning, as it may be the tier.
 	f.deny("/protected_environments")
 	if got := check(config); got != "warning: The token can't read protected_environments of octo/tools; they take GitLab Premium or Ultimate, "+
-		"and at least the Maintainer role there. Syncs keep what they read of them before." {
+		"and at least the Maintainer role there. Syncs keep what they read of them before, and list them in each project's _unreadable." {
 		t.Errorf("check of a refused paid feature = %s", got)
 	}
 	f.denied = nil

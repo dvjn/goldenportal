@@ -179,7 +179,7 @@ func receive(ctx *gofr.Context) (*Run, error) {
 	// system for each.
 	mapped := slices.DeleteFunc(slices.Clone(resources), func(r string) bool { return !slices.Contains(w.spec.mappedResources(), r) })
 	receiveCtx, cancel := context.WithTimeout(ctx, receiveTimeout)
-	request := Request{Resources: mapped, Header: in.Header, Query: in.Query, Body: in.Body, WebhookSecret: WebhookSecret(w.spec.Identifier)}
+	request := Request{Resources: mapped, Mapped: w.spec.mappedResources(), Header: in.Header, Query: in.Query, Body: in.Body, WebhookSecret: WebhookSecret(w.spec.Identifier)}
 	items, err := receiver.Receive(receiveCtx, request, in.Secret != "")
 	cancel()
 	var (

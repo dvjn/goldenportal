@@ -46,7 +46,7 @@ func (c *GitLabConfig) Receive(ctx context.Context, req Request, authenticated b
 	named := objectOf(payload, "project")
 	fullPath, _ := named["path_with_namespace"].(string)
 	wanted := func(r gitlabRef) bool { return !slices.Contains(req.Resources, r.resource) }
-	if idOf(named["id"]) == "" || !c.selects(fullPath) || len(slices.DeleteFunc(gitlabEventRefs(payload, named), wanted)) == 0 {
+	if idOf(named["id"]) == "" || !c.selects(fullPath) || len(slices.DeleteFunc(gitlabEventRefs(payload, named, req.Mapped), wanted)) == 0 {
 		return nil, nil
 	}
 
@@ -72,7 +72,7 @@ func (c *GitLabConfig) Receive(ctx context.Context, req Request, authenticated b
 	case !strings.EqualFold(now, fullPath), c.ExcludeArchived && project["archived"] == true:
 		return nil, nil
 	}
-	refs := slices.DeleteFunc(gitlabEventRefs(payload, gitlabProjectShape(project)), wanted)
+	refs := slices.DeleteFunc(gitlabEventRefs(payload, gitlabProjectShape(project), req.Mapped), wanted)
 	readAt := clock.take()
 	for i := range refs {
 		if refs[i].resource == gitlabProjects {
@@ -111,8 +111,9 @@ func gitlabFetchListed(path, query string) func(context.Context, *gitlabClient) 
 // read on its own, which its list doesn't have.
 var gitlabApprovalFields = []string{"approval_summary", "approvals", "pending_approval_count"}
 
-// gitlabEventRefs are what an event is about, in project.
-func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
+// gitlabEventRefs are what an event is about, in project, of a connection
+// whose sources read mapped.
+func gitlabEventRefs(payload, project map[string]any, mapped []string) []gitlabRef {
 	fullPath, _ := project["path_with_namespace"].(string)
 	base := "projects/" + idOf(project["id"]) + "/"
 	parent := map[string]any{"project": fullPath}
@@ -128,7 +129,7 @@ func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
 		// A push to the default branch moves its head and maybe its CI
 		// config, which the project's item carries.
 		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok && branch == project["default_branch"] {
-			return []gitlabRef{gitlabProjectRef(project)}
+			return []gitlabRef{gitlabProjectRef(project, mapped)}
 		}
 		if tag, ok := strings.CutPrefix(name, "refs/tags/"); ok {
 			var gone map[string]any
@@ -182,7 +183,7 @@ func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
 		// A pipeline on the default branch may be the project's latest,
 		// which its item carries.
 		if attributes["ref"] == project["default_branch"] && attributes["tag"] != true {
-			refs = append(refs, gitlabProjectRef(project))
+			refs = append(refs, gitlabProjectRef(project, mapped))
 		}
 		return refs
 	case "deployment":
@@ -238,10 +239,14 @@ func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
 }
 
 // gitlabProjectRef is the project an event is in, read again with what its
-// default branch has.
-func gitlabProjectRef(project map[string]any) gitlabRef {
+// default branch has, and which paid features of mapped GitLab refuses it.
+func gitlabProjectRef(project map[string]any, mapped []string) gitlabRef {
 	return gitlabRef{resource: gitlabProjects, scope: idOf(project["id"]), fetch: func(ctx context.Context, client *gitlabClient) (map[string]any, error) {
 		p := maps.Clone(project)
-		return p, gitlabWithDefaultBranch(ctx, client, newGitLabMergeGroups(), p)
+		if err := gitlabWithDefaultBranch(ctx, client, newGitLabMergeGroups(), p); err != nil {
+			return p, err
+		}
+		gitlabWithUnreadable(ctx, client, p, mapped, nil)
+		return p, nil
 	}}
 }

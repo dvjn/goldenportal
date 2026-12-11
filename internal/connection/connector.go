@@ -104,6 +104,10 @@ type ScopeFailure struct {
 // PullRequest is what one sync asks a Puller for.
 type PullRequest struct {
 	Resources []string
+	// Mapped are all the resources the connection's sources read, read
+	// this time or not, for what an object carries about others, which
+	// must say the same whatever a sync reads.
+	Mapped []string
 	// Cursors are where to read each resource from, which From answers. A
 	// resource without one is read in full.
 	Cursors map[string]Cursor
@@ -177,9 +181,13 @@ type Receiver interface {
 type Request struct {
 	// Resources are the ones to read from it, of those the config receives.
 	Resources []string
-	Header    http.Header
-	Query     url.Values
-	Body      []byte
+	// Mapped are all the resources the connection's sources read, received
+	// or not, for what an object carries about others, which must say what
+	// a sync's would.
+	Mapped []string
+	Header http.Header
+	Query  url.Values
+	Body   []byte
 	// WebhookSecret is what the connection's webhooks are signed with,
 	// once the server has a key to derive it from.
 	WebhookSecret string

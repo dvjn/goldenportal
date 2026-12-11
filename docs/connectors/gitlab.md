@@ -44,7 +44,7 @@ sources:
 - Read in full each sync: `groups`, `members`, `projects`, `tags`, `releases`, `environments`, `protected_environments`.
 - Read as they change, per project: `merge_requests`, `issues`, `pipelines`, `jobs`, `job_attempts`, `deployments`.
 - `runners`: those jobs ran on.
-- `protected_environments`: each project's protected environments, with `deploy_access_levels`, `required_approval_count` and `approval_rules`. They need GitLab Premium or Ultimate, and Maintainer on the project. Where GitLab refuses them, syncs keep those read before without refreshing them, and each sync's run warns of it, without failing; the integration's check warns too. GitLab sends no event when they change, so they're current as of the last sync.
+- `protected_environments`: each project's protected environments, with `deploy_access_levels`, `required_approval_count` and `approval_rules`. They need GitLab Premium or Ultimate, and Maintainer on the project. Where GitLab refuses them, syncs keep those read before without refreshing them, the project's `_unreadable` lists them, and each sync's run warns of it, without failing; the integration's check warns too. GitLab sends no event when they change, so they're current as of the last sync.
 
 ## Fields Worth Knowing
 
@@ -52,6 +52,7 @@ sources:
 - `projects`:
   - `_defaultBranch` (with `protected`), `_latestPipeline` (such as `._latestPipeline.status`), `_ciConfig` (CI lint: `valid`, `errors`, `jobs`...), `_files` (paths at the root and in `.gitlab/`).
   - `_mergeChecks`: `pipelineMustSucceed`, `discussionsMustBeResolved`.
+  - `_unreadable`: the paid resources the integration reads that GitLab refuses this project for want of the tier or the role, such as `protected_environments`; empty when none. It tells "couldn't read" from "has none".
   - `_vulnerabilities`: counts by severity, `byScanner`, `oldestCriticalAt`, `oldestHighAt`.
   - `_dependencies`: `count`, `osPackages`, `malware`, `licenses`.
 - `environments`: `_lastDeployment`.
@@ -61,7 +62,7 @@ sources:
 
 ## Protected Environments
 
-An environment's protection, read through a relation, so a production environment without any fails its check. Which environments count as production is the blueprint's call:
+An environment's protection, read through a relation, so a production environment without any fails its check. While GitLab refuses a project's protected environments, those read before are kept without being refreshed, and the `when` below skips that project's environments through its `_unreadable`. Which environments count as production is the blueprint's call:
 
 ```yaml
 kind: Blueprint
@@ -89,6 +90,8 @@ spec:
   properties:
     name:
       type: string
+    project:
+      relation: repository
     protection:
       relation: protected-environment
   sources:
@@ -98,7 +101,24 @@ spec:
         identifier: ._project + "/" + .name
         properties:
           name: .name
+          project: ._project
           protection: ._project + "/" + .name
+---
+kind: Blueprint
+metadata:
+  identifier: repository
+  title: Repository
+spec:
+  properties:
+    unreadable:
+      type: array
+  sources:
+    - connection: gitlab
+      resource: projects
+      entity:
+        identifier: .path_with_namespace
+        properties:
+          unreadable: ._unreadable
 ```
 
 ```yaml
@@ -113,10 +133,15 @@ spec:
       criteria:
         productionApproval:
           title: Production Requires Approval
-          when:
-            property: name
-            op: eq
-            value: production
+          when:  # production, where GitLab lets the token read its protection
+            and:
+              - property: name
+                op: eq
+                value: production
+              - not:
+                  property: project.unreadable
+                  op: contains
+                  value: protected_environments
           check:  # an unprotected environment has no protection to match
             property: protection.requiredApprovals
             op: gte

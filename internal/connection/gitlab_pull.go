@@ -837,16 +837,30 @@ func (p *gitlabPull) pullProject(ctx context.Context, project map[string]any) (e
 			return p.read(ctx, listing{path: base + path}, page(resource, parent))
 		}
 	}
+	// The paid features are read before the project, which lists those
+	// GitLab refused, as of when it answered.
+	refused, refusedAt := map[string]bool{}, time.Time{}
+	paid := func(resource, path string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			ctx, clock := withSourceClock(ctx)
+			defer func() { refusedAt = earliest(refusedAt, clock.take()) }()
+			err := gitlabPaidAnswer(ctx, p.client, base, simple(resource, path)(ctx))
+			refused[resource] = isRefusal(err)
+			return err
+		}
+	}
 	steps := []struct {
 		resources []string
 		run       func(ctx context.Context) error
 	}{
+		{[]string{gitlabProtectedEnvironments}, paid(gitlabProtectedEnvironments, "protected_environments")},
 		{[]string{gitlabProjects}, func(ctx context.Context) error {
 			ctx, clock := withSourceClock(ctx)
 			if err := gitlabWithDefaultBranch(ctx, p.client, p.groups, project); err != nil {
 				return err
 			}
-			from := source{scope: scope, at: earliest(p.listedAt[scope], clock.take())}
+			gitlabWithUnreadable(ctx, p.client, project, p.request.Mapped, refused)
+			from := source{scope: scope, at: earliest(earliest(p.listedAt[scope], clock.take()), refusedAt)}
 			return p.emitObjects(gitlabProjects, []map[string]any{project}, nil, from)
 		}},
 		{[]string{gitlabTags}, simple(gitlabTags, "repository/tags")},
@@ -879,9 +893,6 @@ func (p *gitlabPull) pullProject(ctx context.Context, project map[string]any) (e
 				}
 				return page(gitlabEnvironments, nil)(environments, at)
 			})
-		}},
-		{[]string{gitlabProtectedEnvironments}, func(ctx context.Context) error {
-			return gitlabPaidAnswer(ctx, p.client, base, simple(gitlabProtectedEnvironments, "protected_environments")(ctx))
 		}},
 	}
 	for _, s := range steps {
@@ -928,6 +939,31 @@ func gitlabPaidAnswer(ctx context.Context, client *gitlabClient, base string, er
 	}
 
 	return refusedError{err: err, settled: "Reading it takes " + gitlabPaidNeeds}
+}
+
+// gitlabWithUnreadable adds to a project which of the paid features of
+// resources, those the connection's sources read, GitLab refuses it. known
+// are those a sync already asked about; the rest are asked for one of each,
+// as by an event, or a sync that doesn't read them. One GitLab doesn't
+// answer about is left out, rather than failing the project.
+func gitlabWithUnreadable(ctx context.Context, client *gitlabClient, project map[string]any, resources []string, known map[string]bool) {
+	base := "projects/" + idOf(project["id"]) + "/"
+	unreadable := []any{}
+	for _, r := range gitlabTable {
+		if !r.paid || !slices.Contains(resources, r.name) || !gitlabEnabled(project, r.name) {
+			continue
+		}
+		refused, ok := known[r.name]
+		if !ok {
+			var page any
+			_, err := client.get(ctx, base+r.probe+"?per_page=1", &page)
+			refused = isRefusal(gitlabPaidAnswer(ctx, client, base, err))
+		}
+		if refused {
+			unreadable = append(unreadable, r.name)
+		}
+	}
+	addExtras(project, map[string]any{"unreadable": unreadable})
 }
 
 // gitlabUnlessGone is err, a 404 on part of a project, unless the project
