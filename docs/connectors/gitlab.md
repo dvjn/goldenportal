@@ -45,6 +45,13 @@ sources:
 - Read as they change, per project: `merge_requests`, `issues`, `pipelines`, `jobs`, `job_attempts`, `deployments`.
 - `runners`: those jobs ran on.
 
+## How Far Back
+
+- `tags` and `releases` are read in full on every sync, with no time window. Between syncs, [webhooks](../syncing.md#fresh-between-syncs) keep them current: a tag event reads its tag again, and a release event its release and its tag.
+- `merge_requests`, `issues`, `pipelines` with `jobs`, `job_attempts` and `runners`, and `deployments` are read as they change: each sync reads what changed in each project since the last one.
+- A project's first sync reads those back only as far as the blueprints they fill keep rows, as [Keeping History in Check](../syncing.md#keeping-history-in-check) sets, and open merge requests and issues however old.
+- A release scheduled for the future has `upcoming_release: true` until it's read again after its date: by the first sync after it, or sooner if someone edits it.
+
 ## Fields Worth Knowing
 
 - Everything in a project: `_project`, its full path. `members`: `_group`.
