@@ -971,9 +971,11 @@ func TestGitLabReceive(t *testing.T) {
 		{"Deployment Hook", `{"object_kind": "deployment", "deployment_id": 22, "status": "success", ` + project + `}`, "deployment 22"},
 		// A deployment that finished may be what's deployed to its environment.
 		{"Deployment Hook", `{"object_kind": "deployment", "deployment_id": 21, "environment": "staging", ` + project + `}`, "deployment 21, environment acme/api/staging"},
+		// A release is its tag's release too, which the tag's item carries.
 		{"Release Hook", `{"object_kind": "release", "action": "delete", "tag": "v9", ` + project + `}`, "release acme/api@v9 deleted"},
-		{"Release Hook", `{"object_kind": "release", "action": "delete", "tag": "v1", ` + project + `}`, "release acme/api@v1"},
-		{"Release Hook", `{"object_kind": "release", "action": "update", "tag": "v2", ` + project + `}`, "release acme/api@v2"},
+		{"Release Hook", `{"object_kind": "release", "action": "delete", "tag": "v1", ` + project + `}`, "release acme/api@v1, tag acme/api@v1"},
+		{"Release Hook", `{"object_kind": "release", "action": "update", "tag": "v2", ` + project + `}`, "release acme/api@v2, tag acme/api@v2"},
+		{"Release Hook", `{"object_kind": "release", "action": "create", "tag": "v3", ` + project + `}`, "tag acme/api@v3"},
 		{"Note Hook", `{"object_kind": "note", ` + project + `}`, ""},
 		{"Push Hook", `{"object_kind": "push", "ref": "refs/heads/dev", "project": {"id": 9, "path_with_namespace": "other/api"}}`, ""},
 	}
@@ -1009,6 +1011,14 @@ func TestGitLabReceive(t *testing.T) {
 	asked := len(f.asked())
 	if items, err := config.Receive(t.Context(), only, false); err != nil || len(items) != 1 || items[0].Resource != gitlabPipelines || len(f.asked()) != asked+2 {
 		t.Errorf("only pipelines: items = %+v, %v, asked %v", items, err, f.asked()[asked:])
+	}
+	// Reading tags alone, a release's event reads only its tag.
+	release := Request{
+		Resources: []string{gitlabTags}, Header: http.Header{"X-Gitlab-Event": {"Release Hook"}, "X-Gitlab-Token": {"webhook-secret"}},
+		Body: []byte(`{"object_kind": "release", "action": "update", "tag": "v2", ` + project + `}`), WebhookSecret: "webhook-secret",
+	}
+	if items, err := config.Receive(t.Context(), release, false); err != nil || len(items) != 1 || items[0].Resource != gitlabTags {
+		t.Errorf("only tags: items = %+v, %v", items, err)
 	}
 	header := http.Header{"X-Gitlab-Event": {"Pipeline Hook"}}
 	if _, err := config.Receive(t.Context(), Request{Resources: config.Receives(), Header: header, Body: []byte(body), WebhookSecret: "webhook-secret"}, false); !errors.As(err, new(SignatureError)) {
@@ -1248,7 +1258,8 @@ func TestGitLabPullSetsUpTheWebhook(t *testing.T) {
 		t.Errorf("an unchanged webhook was changed: %v", f.asked())
 	}
 	sync(gitlabMergeRequests, gitlabTags)
-	if changes() != 2 || f.hook(api, 1)["push_events"] != false || f.hook(api, 1)["tag_push_events"] != true || f.hook(api, 1)["job_events"] != false {
+	if changes() != 2 || f.hook(api, 1)["push_events"] != false || f.hook(api, 1)["tag_push_events"] != true || f.hook(api, 1)["releases_events"] != true ||
+		f.hook(api, 1)["job_events"] != false {
 		t.Errorf("hook = %v, want its events those of the resources mapped now", f.hook(api, 1))
 	}
 	// The server's key changed, and with it every connection's secret.
