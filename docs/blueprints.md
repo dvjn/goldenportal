@@ -65,7 +65,6 @@ properties:
 - `type` is optional. `count` and `distinct` give an integer, the other ops a number, and `min`, `max` and `latest` the type of the value they read. The min or max of a date is a date.
 - With nothing to sum up, `count` and `distinct` store 0, and the other ops store nothing.
 - A rollup whose query stops fitting, such as when the blueprint it reads drops a property it uses, stores nothing until you fix it; the blueprint's other rollups carry on.
-- Computed properties are worked out as entities are written, before rollups, so one that reads a rollup reads it empty for now; publishing warns of it.
 - Rollups refresh after each sync, push or action that changes what they read, after retention deletes it, and every hour (the `ROLLUP_REFRESH_SCHEDULE` setting). A change whose refresh is lost, as in a restart, shows within the hour.
 - A new rollup fills in shortly after you publish it; checks on it may read empty until then.
 - A query that relates entities to `$entity` through a relation, such as `{property: project, op: eq, value: $entity}` with or without other conditions, is the fastest to refresh. Queries through a hop (`project.owner`), comparisons with `$entity.<property>` and shares of scorecard tiers are worked out entity by entity, so they take longer on large blueprints.

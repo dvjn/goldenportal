@@ -350,6 +350,8 @@ func (s Spec) checkRuleFilter(f filter.Filter) error {
 		return fmt.Errorf("a retention rule compares properties, not the built-in %s", f.Property)
 	case !ok:
 		return fmt.Errorf("%s has no property %q", s.Identifier, f.Property)
+	case prop.Compute != "" && prop.Refreshed():
+		return fmt.Errorf("%s reads a rollup or a lookup, so it's worked out after each sync, and a retention rule can't compare it", f.Property)
 	case prop.Lookup != "" || prop.IsScorecard() || prop.Refreshed():
 		return fmt.Errorf("%s changes without its row being written, so a retention rule can't compare it", f.Property)
 	case prop.Type == "object":

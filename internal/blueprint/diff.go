@@ -78,6 +78,7 @@ func Diff(previous, next Spec) []Change {
 			return true, "removes it and the values entities have for it"
 		})...)
 
+	changes = withTiming(changes, previous, next)
 	if !SameRetention(previous, next) {
 		changes = append(changes, diffRetention(previous, next))
 	}
@@ -329,6 +330,31 @@ func diffSources(blueprint string, previous, next []Source) []Change {
 				Detail: s.Connection + " stops writing " + blueprint + " from " + s.Resource + "; the ones it wrote stay",
 			})
 		}
+	}
+
+	return changes
+}
+
+// withTiming adds to changes which computes move between being worked out
+// as entities are written and after each sync, as when one comes to read
+// a rollup, though their expressions may be the same: to the change a
+// property already has, so each has one, or as its own.
+func withTiming(changes []Change, previous, next Spec) []Change {
+	for _, now := range next.Properties {
+		was, ok := previous.property(now.ID)
+		if !ok || was.Compute == "" || now.Compute == "" || was.AfterSync == now.AfterSync {
+			continue
+		}
+		detail := "is now worked out after each sync, as it reads a rollup or lookup"
+		if !now.AfterSync {
+			detail = "is now worked out as entities are written, as it no longer reads a rollup or lookup"
+		}
+		at := slices.IndexFunc(changes, func(c Change) bool { return c.Section == "properties" && c.ID == now.ID })
+		if at >= 0 {
+			changes[at].Detail += ", and " + detail
+			continue
+		}
+		changes = append(changes, Change{Section: "properties", ID: now.ID, Change: ChangeChanged, Detail: detail})
 	}
 
 	return changes

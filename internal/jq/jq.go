@@ -8,6 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/itchyny/gojq"
@@ -100,4 +103,87 @@ func normalise(value any) any {
 	}
 
 	return value
+}
+
+// Fields lists the names an expression reads fields by, in the order it
+// first reads each: .name, ."name", .["name"], {name} and destructuring
+// such as . as {$name} or . as {name: $v}, on its input or any value
+// within it. A name built as it runs, or read from a variable
+// holding the input, isn't listed, nor is a string that isn't a key.
+func Fields(expression string) ([]string, error) {
+	query, err := gojq.Parse(expression)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			switch node := v.Addr().Interface().(type) {
+			case *gojq.Term:
+				if node.Type == gojq.TermTypeIndex {
+					add(indexName(node.Index))
+				}
+			case *gojq.PatternObject:
+				// . as {$name} and . as {name: $v} read .name.
+				add(strings.TrimPrefix(node.Key, "$"))
+				add(constant(node.KeyString))
+			case *gojq.ObjectKeyVal:
+				// {name} reads .name.
+				if node.Val == nil && !strings.HasPrefix(node.Key, "$") {
+					add(node.Key)
+					add(constant(node.KeyString))
+				}
+			}
+			for i := range v.NumField() {
+				walk(v.Field(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(query))
+
+	return names, nil
+}
+
+// indexName is the name an index reads a field by, or "" for one built as
+// it runs or a slice.
+func indexName(index *gojq.Index) string {
+	switch {
+	case index == nil || index.IsSlice:
+		return ""
+	case index.Name != "":
+		return index.Name
+	case index.Str != nil:
+		return constant(index.Str)
+	case index.Start != nil && index.End == nil:
+		q := index.Start
+		if q.Term != nil && q.Term.Type == gojq.TermTypeString && q.Term.SuffixList == nil && q.Left == nil && q.Right == nil {
+			return constant(q.Term.Str)
+		}
+	}
+
+	return ""
+}
+
+// constant is a string written out whole, or "" for one interpolating values.
+func constant(s *gojq.String) string {
+	if s == nil || s.Queries != nil {
+		return ""
+	}
+
+	return s.Str
 }
