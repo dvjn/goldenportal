@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -96,9 +97,20 @@ type ScopeFailure struct {
 	lasting bool
 }
 
+// Extras are the fields beginning with _ that the sources of each resource
+// name, by resource. A connector adds a field that costs it requests to
+// items only when a source names it.
+type Extras map[string][]string
+
+// Reads reports whether a source of resource names field.
+func (e Extras) Reads(resource, field string) bool {
+	return slices.Contains(e[resource], field)
+}
+
 // PullRequest is what one sync asks a Puller for.
 type PullRequest struct {
 	Resources []string
+	Extras    Extras
 	// Cursors are where to read each resource from, which From answers. A
 	// resource without one is read in full.
 	Cursors map[string]Cursor
@@ -172,6 +184,7 @@ type Receiver interface {
 type Request struct {
 	// Resources are the ones to read from it, of those the config receives.
 	Resources []string
+	Extras    Extras
 	Header    http.Header
 	Query     url.Values
 	Body      []byte
@@ -201,6 +214,7 @@ type CheckRequest struct {
 	// Resources are those the sources read, for systems that grant access
 	// to each separately.
 	Resources []string
+	Extras    Extras
 	// IngestURL and WebhookSecret are as a sync gives them.
 	IngestURL     string
 	WebhookSecret string

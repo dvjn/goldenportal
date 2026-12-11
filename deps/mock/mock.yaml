@@ -86,8 +86,9 @@ tracker:
 # too. A pipeline's jobs run on a few runners, each of which it describes on
 # its own too, its test job sometimes fails and passes when retried, and its
 # deploy job is a manual one someone plays a while after tests pass.
-# Deployments to production wait for an approval, and its GraphQL API
-# answers only what the connection asks of pipelines.
+# Deployments to production wait for an approval, as each project's protected
+# environment says, beside the group's protection of the production tier, and
+# its GraphQL API answers only what the connection asks of pipelines.
 gitlab:
   url: http://localhost:47800/gitlab
   token: "${GP_SECRET_GITLAB_TOKEN}"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -230,7 +231,7 @@ func startSync(ctx context.Context, db TxDB, identifier string, asked Run, only 
 		return nil, err
 	}
 	request := PullRequest{
-		Resources: resources, Cursors: spec.syncCursors(mode, resources, stored, blueprints, longer, history.changes, started), read: newReadLog(),
+		Resources: resources, Extras: spec.mappedExtras(), Cursors: spec.syncCursors(mode, resources, stored, blueprints, longer, history.changes, started), read: newReadLog(),
 	}
 	if len(only) == 0 {
 		request.IngestURL, request.WebhookSecret = IngestURL(identifier), WebhookSecret(identifier)
@@ -420,6 +421,32 @@ func (s Spec) mappedResources() []string {
 	}
 
 	return resources
+}
+
+// extraField is a field beginning with _, as a jq expression may name it.
+var extraField = regexp.MustCompile(`_[A-Za-z0-9_]+`)
+
+// mappedExtras are the fields beginning with _ that each resource's sources
+// name anywhere in their expressions. One that isn't a field, such as the
+// end of a longer name or a word in a string, counts too: a field read for
+// nothing costs only requests, while one missed leaves a source without it.
+func (s Spec) mappedExtras() Extras {
+	extras := Extras{}
+	for _, m := range s.sources {
+		expressions := []string{m.Filter, m.Entity.Identifier, m.Entity.Title}
+		for _, p := range m.Entity.Properties {
+			expressions = append(expressions, p.Expression)
+		}
+		for _, e := range expressions {
+			for _, field := range extraField.FindAllString(e, -1) {
+				if !extras.Reads(m.Resource, field) {
+					extras[m.Resource] = append(extras[m.Resource], field)
+				}
+			}
+		}
+	}
+
+	return extras
 }
 
 // SyncableResource says why name can't be synced on its own, or nothing when

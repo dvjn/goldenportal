@@ -68,7 +68,7 @@ func (s Spec) check(ctx context.Context, db configdoc.DB) ([]string, error) {
 	defer cancel()
 	var warnings []string
 	err := checker.Check(ctx, db, CheckRequest{
-		Resources: s.mappedResources(), IngestURL: IngestURL(s.Identifier), WebhookSecret: WebhookSecret(s.Identifier),
+		Resources: s.mappedResources(), Extras: s.mappedExtras(), IngestURL: IngestURL(s.Identifier), WebhookSecret: WebhookSecret(s.Identifier),
 		Warn: func(warning string) { warnings = append(warnings, warning) },
 	})
 
