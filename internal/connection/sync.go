@@ -113,6 +113,7 @@ type syncing struct {
 	id         string
 	identifier string
 	spec       Spec
+	blueprints map[string]blueprint.Spec
 	puller     Puller
 	mapping    mapper
 	request    PullRequest
@@ -240,7 +241,7 @@ func startSync(ctx context.Context, db TxDB, identifier string, asked Run, only 
 	span.SetAttributes(telemetry.RunID.Int64(run.ID), telemetry.Mode.String(mode))
 
 	return &syncing{
-		db: db, lock: lock, id: id, identifier: identifier, spec: spec, puller: puller, mapping: m,
+		db: db, lock: lock, id: id, identifier: identifier, spec: spec, blueprints: blueprints, puller: puller, mapping: m,
 		request: request, run: run, timeout: spec.pullTimeout(), traced: ctx, span: span, started: time.Now(),
 	}, nil
 }
@@ -371,7 +372,15 @@ func (s *syncing) pull(ctx context.Context) error {
 		}
 	}
 
-	return NewStore(s.db).advanceCursors(ctx, s.id, request.read.readWithout(report), run.StartedAt)
+	if err := NewStore(s.db).advanceCursors(ctx, s.id, request.read.readWithout(report), run.StartedAt); err != nil {
+		return err
+	}
+	// It only warns, so a sync that wrote what it read still succeeds without it.
+	if err := recordEmpty(ctx, s.db, s.id, s.spec, s.blueprints); err != nil {
+		telemetry.Error(ctx, "check for empty properties", err)
+	}
+
+	return nil
 }
 
 // failBatch counts a batch that couldn't be written as failed, and gives
@@ -557,7 +566,8 @@ func SyncNow(ctx *gofr.Context, identifier, mode string) (*Run, error) {
 	return &started, nil
 }
 
-// background runs the rest of a sync Sync Now started; tests wait for it.
+// background runs what outlasts a request, such as the rest of a sync Sync
+// Now started; tests wait for it.
 var background = func(finish func()) { go finish() }
 
 // withPullTimeout bounds a sync's fetch; tests run its time out when they

@@ -1,3 +1,4 @@
+import type { EmptyProperty } from "@/features/blueprints";
 import { type ConfigDoc, configDocs, type DocSummary } from "@/features/config-docs";
 import { type ApiDataResponse, api, type Page } from "@/lib/api";
 
@@ -96,7 +97,15 @@ export type ConnectionStatus = {
   connection: string;
   lastRun: Run | null;
   feeds: { blueprint: string; title: string; entities: number }[];
-  sources: { resource: string; blueprint: string; title: string; mode: "reconcile" | "upsert" }[];
+  sources: {
+    resource: string;
+    blueprint: string;
+    title: string;
+    mode: "reconcile" | "upsert";
+    // empty are the stored properties it maps that no entity of the
+    // blueprint has, as the latest run found.
+    empty: EmptyProperty[];
+  }[];
 };
 
 export const connections = configDocs<ConnectionSpec>("connections");
