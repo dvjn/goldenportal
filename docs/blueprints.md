@@ -16,6 +16,11 @@ properties:
   stale:  # computed: jq over the entity
     type: boolean
     compute: .ci == null
+  releases:  # rollup: worked out from related entities
+    rollup:
+      query:
+        blueprint: release
+        filter: {property: project, op: eq, value: $entity}
   readiness:  # scorecard: the tier reached
     type: scorecard
     scorecard: readiness
@@ -27,6 +32,43 @@ properties:
 - `display` sets how a property shows everywhere, such as `{as: badge, colors: {failed: red}}`.
 - Every entity also has `identifier` and `title`.
 - Computed properties see the entity flat: `.owner`, not `.properties.owner`.
+
+## Rollups
+
+A rollup sums up related entities and stores the result on each entity, such as a repository's latest release or a team's production deploys. Checks, columns and filters read it like any stored property.
+
+```yaml
+properties:
+  latestReleaseAt:
+    title: Latest Release
+    rollup:
+      query:
+        blueprint: release
+        filter:
+          and:
+            - {property: project, op: eq, value: $entity}
+            - {property: upcoming, op: ne, value: true}
+      max: releasedAt
+  latestReleaseShipsArtifact:
+    rollup:
+      query:
+        blueprint: release
+        filter: {property: project, op: eq, value: $entity}
+      latest: shipsArtifact
+      by: releasedAt
+```
+
+- `query` picks the entities: a `blueprint` and a `filter`. `$entity` is the entity the value is for, and `$entity.<property>` one of its properties.
+- A condition compares with `$entity` using `eq`, `ne`, `gt`, `gte`, `lt` or `lte`, and only a property holding one value, not a list, many-relation or object, as `$entity.<property>`.
+- Without an op it counts them. Otherwise it takes one of `distinct`, `sum`, `avg`, `min`, `max`, `p50`, `p90`, `p95`, `p99` or `share`, as a [stat's value](dashboards.md) does.
+- `latest` takes a value from the latest entity, the one with the greatest `by`. Entities without a `by` come last; ties go to the highest identifier.
+- `type` is optional. `count` and `distinct` give an integer, the other ops a number, and `min`, `max` and `latest` the type of the value they read. The min or max of a date is a date.
+- With nothing to sum up, `count` and `distinct` store 0, and the other ops store nothing.
+- A rollup whose query stops fitting, such as when the blueprint it reads drops a property it uses, stores nothing until you fix it; the blueprint's other rollups carry on.
+- Rollups refresh after each sync, push or action that changes what they read, after retention deletes it, and every hour (the `ROLLUP_REFRESH_SCHEDULE` setting). A change whose refresh is lost, as in a restart, shows within the hour.
+- A new rollup fills in shortly after you publish it; checks on it may read empty until then.
+- `within` keeps recent entities, such as `{property: finishedAt, op: within, value: 30d}`; the hourly refresh moves the window on. To check how recent something is, store the date with `max` and compare it in the check.
+- A rollup can't compare with `$me`, `$input` or `$today`, nor with another rollup through `$entity`. Rollups can read other blueprints' rollups and scorecard tiers, but not in a loop.
 
 ## Sources
 
