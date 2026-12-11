@@ -472,7 +472,15 @@ type rollupPlan struct {
 	// after and how many it reads.
 	after, limit int
 	values       []rolledUp
-	// broken are the rollups that don't compile, which store nothing.
+	// computes says read also gives each entity's own data, then the
+	// values of lookups, for the computes reading rollups or lookups,
+	// which are worked out once the rollups are.
+	computes bool
+	lookups  []string
+	// order is the computes in the order they're worked out.
+	order []blueprint.ComputeStep
+	// broken are the rollups and lookups that don't compile, which store
+	// or give nothing.
 	broken []error
 }
 
@@ -512,6 +520,7 @@ func compileRollups(s Schema) rollupPlan {
 			columns += ", " + name + ".v"
 		}
 	}
+	columns += plan.computeColumns(s, c)
 	after, limit := c.arg(""), c.arg(0)
 	plan.after, plan.limit = len(c.args)-2, len(c.args)-1
 	// Grouped rollups keep what relates to the batch's entities, and the
@@ -530,6 +539,38 @@ SELECT parent.id, parent.identifier` + columns + `
 	return plan
 }
 
+// computeColumns is SQL for what the computes reading rollups or lookups
+// read beside the rollups, the entity's own data and each lookup they
+// name, which it adds to the plan.
+func (plan *rollupPlan) computeColumns(s Schema, c *compiler) string {
+	var named []string
+	for _, prop := range s.Blueprint.Properties {
+		if prop.Compute != "" && prop.Refreshed() {
+			plan.computes = true
+			named = append(named, s.Blueprint.RefreshedInputs(prop)...)
+		}
+	}
+	if !plan.computes {
+		return ""
+	}
+	plan.order = s.Blueprint.RefreshOrder()
+	columns := ", " + parentAlias + ".title, " + parentAlias + ".properties, " + parentAlias + ".relations, " + parentAlias + ".computed"
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(named))) {
+		if prop, _ := s.Blueprint.Property(id); prop.Lookup == "" {
+			continue
+		}
+		fld, err := c.reader().read(s.Blueprint, parentAlias, id, 0)
+		if err != nil {
+			plan.broken = append(plan.broken, fmt.Errorf("%s: %w", id, err))
+			continue
+		}
+		plan.lookups = append(plan.lookups, id)
+		columns += ", " + fld.json()
+	}
+
+	return columns
+}
+
 // refreshBatch works out the rollups of up to limit entities after an
 // identifier, in identifier order, and writes those whose values changed.
 // It says how many it read and wrote and the last identifier.
@@ -543,11 +584,22 @@ func (s Store) refreshBatch(ctx context.Context, plan rollupPlan, after string, 
 	defer rows.Close()
 	var ids, derived []string
 	for rows.Next() {
-		var id string
+		var (
+			id                              string
+			own                             blueprint.Entity
+			properties, relations, computed []byte
+		)
 		raws := make([][]byte, len(plan.props))
+		looked := make([][]byte, len(plan.lookups))
 		targets := []any{&id, &last}
 		for i := range raws {
 			targets = append(targets, &raws[i])
+		}
+		if plan.computes {
+			targets = append(targets, &own.Title, &properties, &relations, &computed)
+			for i := range looked {
+				targets = append(targets, &looked[i])
+			}
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return 0, 0, "", err
@@ -560,6 +612,12 @@ func (s Store) refreshBatch(ctx context.Context, plan rollupPlan, after string, 
 			}
 			if value != nil {
 				values[prop.ID] = value
+			}
+		}
+		if plan.computes {
+			own.Identifier = last
+			if err := plan.compute(ctx, own, properties, relations, computed, looked, values); err != nil {
+				return 0, 0, "", fmt.Errorf("computes of %s: %w", last, err)
 			}
 		}
 		encoded, err := json.Marshal(values)
@@ -579,6 +637,38 @@ func (s Store) refreshBatch(ctx context.Context, plan rollupPlan, after string, 
 	written, err = s.writeDerived(ctx, ids, derived)
 
 	return read, written, last, err
+}
+
+// compute adds the computes reading rollups or lookups to values, an
+// entity's rollups, working them out from those, its own data as stored
+// and the lookups' values. A compute that fails stores nothing, as when
+// the entity is written.
+func (plan rollupPlan) compute(ctx context.Context, own blueprint.Entity, properties, relations, computed []byte, looked [][]byte, values map[string]any) error {
+	known := map[string]any{}
+	for _, column := range []struct {
+		raw  []byte
+		into any
+	}{{properties, &own.Properties}, {relations, &own.Relations}, {computed, &known}} {
+		if err := json.Unmarshal(column.raw, column.into); err != nil {
+			return err
+		}
+	}
+	lookups := map[string]any{}
+	for i, id := range plan.lookups {
+		var value any
+		if looked[i] == nil {
+			continue
+		}
+		if err := json.Unmarshal(looked[i], &value); err != nil {
+			return fmt.Errorf("%s: %w", id, err)
+		}
+		lookups[id] = value
+	}
+	maps.Copy(known, values)
+	worked, _ := plan.spec.ComputeRefreshed(ctx, own, known, lookups, plan.order)
+	maps.Copy(values, worked)
+
+	return nil
 }
 
 // writeDerived stores each entity's refreshed values where they changed.
@@ -618,7 +708,7 @@ func (s Store) refreshAll(ctx context.Context, schema Schema) (read, written int
 		return 0, 0, nil
 	}
 	for _, broken := range plan.broken {
-		telemetry.Warn(ctx, "rollup not worked out, so it reads empty", broken, telemetry.Blueprint.String(schema.Blueprint.Identifier))
+		telemetry.Warn(ctx, "rollup or lookup not worked out, so it reads empty", broken, telemetry.Blueprint.String(schema.Blueprint.Identifier))
 	}
 	for after := ""; ; {
 		n, w, last, err := s.refreshBatch(ctx, plan, after, RefreshBatchSize)
@@ -658,6 +748,28 @@ func RollupReads(s Schema, prop blueprint.Property) []Ref {
 	c.reads = refs{{Blueprint: prop.Rollup.Query.Blueprint}: true}
 	// What it read up to an error is all it reads until it compiles.
 	_, _ = c.rollup(s, prop)
+
+	return sortedRefs(c.reads)
+}
+
+// RefreshedReads lists what a refreshed property on s's blueprint reads
+// from outside the refresh working it out: for a rollup, what RollupReads
+// lists; for a compute reading rollups or lookups, the blueprint's
+// entities, and what the lookups it names read, through relations to other
+// entities. The rollups it names are worked out ahead of it in the same
+// refresh, so they're left out.
+func RefreshedReads(s Schema, prop blueprint.Property) []Ref {
+	if prop.Rollup != nil {
+		return RollupReads(s, prop)
+	}
+	c := s.compiler(false)
+	c.reads = refs{{Blueprint: s.Blueprint.Identifier}: true}
+	for _, id := range s.Blueprint.RefreshedInputs(prop) {
+		if lookup, _ := s.Blueprint.Property(id); lookup.Lookup != "" {
+			// What it read up to an error is all it reads until it compiles.
+			_, _ = c.field(id)
+		}
+	}
 
 	return sortedRefs(c.reads)
 }
