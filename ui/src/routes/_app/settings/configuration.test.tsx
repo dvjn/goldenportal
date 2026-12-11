@@ -56,6 +56,7 @@ const configuration: ServerConfiguration = {
     retentionSchedule: "17 4 * * *",
     scorecardSchedule: "0 * * * *",
     indexSchedule: "41 * * * *",
+    rollupSchedule: "0 * * * *",
   },
 };
 
