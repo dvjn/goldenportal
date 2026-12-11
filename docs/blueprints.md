@@ -32,6 +32,9 @@ properties:
 - `display` sets how a property shows everywhere, such as `{as: badge, colors: {failed: red}}`.
 - Every entity also has `identifier` and `title`.
 - Computed properties see the entity flat: `.owner`, not `.properties.owner`.
+- A computed property can read another by name, such as `.topicCount > 0`; it's worked out after the ones it names. They can't read each other in a loop.
+- A computed property worked out as each entity is written sees the entity's stored properties and relations, `identifier`, `title` and `blueprint`, and the computed properties it names. It doesn't see those it doesn't name, so one reading its input as a whole, as `keys` does, gives the same value whatever order the properties are written in.
+- A computed property is worked out as each entity is written, unless it reads a rollup or lookup, directly or through another computed property; see [Computed Properties Reading Rollups and Lookups](#computed-properties-reading-rollups-and-lookups).
 
 ## Rollups
 
@@ -70,6 +73,28 @@ properties:
 - A query that relates entities to `$entity` through a relation, such as `{property: project, op: eq, value: $entity}` with or without other conditions, is the fastest to refresh. Queries through a hop (`project.owner`), comparisons with `$entity.<property>` and shares of scorecard tiers are worked out entity by entity, so they take longer on large blueprints.
 - `within` keeps recent entities, such as `{property: finishedAt, op: within, value: 30d}`; the hourly refresh moves the window on. To check how recent something is, store the date with `max` and compare it in the check.
 - A rollup can't compare with `$me`, `$input` or `$today`, nor with another rollup through `$entity`. Rollups can read other blueprints' rollups and scorecard tiers, but not in a loop.
+
+### Computed Properties Reading Rollups and Lookups
+
+A computed property that reads a rollup or lookup, or a computed property that does, is worked out after each sync, once the rollups are:
+
+```yaml
+properties:
+  ownerChannel:
+    lookup: owner.slackChannel
+  releaseState:
+    type: string
+    compute: 'if .latestReleaseAt == null then "never" elif .latestReleaseShipsArtifact then "ships" else "no-artifact" end'
+  reachable:
+    type: boolean
+    compute: .ownerChannel != null
+```
+
+- It sees what one worked out as it's written sees, and also every rollup, every computed property worked out as it's written, and the lookups and other computed properties worked out after each sync that it names.
+- The blueprint's page shows **Worked out after each sync** beside its source. Publishing says when one moves between being worked out as it's written and after each sync.
+- It refreshes with the rollups: after a change to the entity, to what a rollup it reads sums up, or to an entity a lookup it reads goes through.
+- Read each property by its name, such as `.ownerChannel`, `.["ownerChannel"]` or `. as {ownerChannel: $c}`. A name only a string holds, such as `"ownerChannel"`, or one built as jq runs, such as `.["owner" + "Channel"]`, doesn't count: a computed property reading rollups or lookups only that way is worked out as it's written, where they read empty.
+- Checks, columns and filters read it like any stored property. Retention rules and `$entity` in a rollup's query can't use it.
 
 ## Sources
 
