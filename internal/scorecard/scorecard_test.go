@@ -288,28 +288,31 @@ spec:
       criteria:
         hasOwner: {check: {property: owner, op: exists}}
         hasRunbook:
-          status: pending
+          pending: true
           when: {property: tier, op: eq, value: critical}
           check: {property: runbook, op: exists}
 `
 
 func TestParsePendingCriterion(t *testing.T) {
 	spec := mustParse(t, pendingYAML)
-	if c := spec.Tiers[0].Criteria[0]; c.Pending() || c.Status != "" {
+	if c := spec.Tiers[0].Criteria[0]; c.Pending {
 		t.Errorf("hasOwner = %+v, want it to run", c)
 	}
-	if c := spec.Tiers[0].Criteria[1]; !c.Pending() || c.When == nil || c.Check.Property != "runbook" {
+	if c := spec.Tiers[0].Criteria[1]; !c.Pending || c.When == nil || c.Check.Property != "runbook" {
 		t.Errorf("hasRunbook = %+v, want it pending with its check and when kept", c)
 	}
 
-	for _, value := range []string{"skipped", "passed", "true", `""`, "Pending"} {
+	for _, value := range []string{"pending", "[true]"} {
 		t.Run(value, func(t *testing.T) {
-			_, issues := Parse(strings.Replace(pendingYAML, "status: pending", "status: "+value, 1))
-			if len(issues) != 1 || issues[0].Path != "spec.tiers[0].criteria.hasRunbook.status" || issues[0].Line == 0 ||
-				issues[0].Message != "status must be pending, or left out so the check runs" {
+			_, issues := Parse(strings.Replace(pendingYAML, "pending: true", "pending: "+value, 1))
+			if len(issues) != 1 || issues[0].Path != "spec.tiers[0].criteria.hasRunbook.pending" || issues[0].Line == 0 ||
+				!strings.Contains(issues[0].Message, "must be true or false") {
 				t.Fatalf("issues = %+v", issues)
 			}
 		})
+	}
+	if _, issues := Parse(strings.Replace(pendingYAML, "pending: true", "pending: false", 1)); len(issues) != 0 {
+		t.Errorf("pending: false issues = %+v", issues)
 	}
 }
 
@@ -348,12 +351,5 @@ func TestPendingCriteriaAreReported(t *testing.T) {
 	}
 	if !strings.Contains(plan.batch, "'pending'") || !strings.Contains(plan.batch, "AS pending") {
 		t.Errorf("the plan doesn't give pending criteria their status and count: %s", plan.batch)
-	}
-}
-
-func TestParsePendingStatusNotText(t *testing.T) {
-	_, issues := Parse(strings.Replace(pendingYAML, "status: pending", "status: [pending]", 1))
-	if len(issues) != 1 || issues[0].Path != "spec.tiers[0].criteria.hasRunbook.status" {
-		t.Fatalf("issues = %+v, want one", issues)
 	}
 }

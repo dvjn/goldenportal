@@ -59,21 +59,18 @@ type Criterion struct {
 	When *entity.Filter `json:"when,omitempty"`
 	// Fix tells people what to do when the check fails.
 	Fix string `json:"fix,omitempty"`
-	// Status, when StatusPending, holds the criterion back: it isn't run and
-	// counts for no tier, until the data it reads exists.
-	Status              string `json:"status,omitempty"`
+	// Pending holds the criterion back until the data it reads exists: it
+	// isn't run, and it counts for no tier.
+	Pending             bool `json:"pending,omitempty"`
 	checkLine, whenLine int
 }
-
-// Pending is whether the criterion waits for data, so isn't run.
-func (c Criterion) Pending() bool { return c.Status == StatusPending }
 
 // The keys each mapping of a scorecard takes, exported so the documents'
 // JSON Schema can be checked against them.
 var (
 	SpecFields      = []string{"blueprint", "filter", "tiers"}
 	TierFields      = []string{"name", "title", "color", "criteria"}
-	CriterionFields = []string{"title", "description", "check", "when", "fix", "status"}
+	CriterionFields = []string{"title", "description", "check", "when", "fix", "pending"}
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
@@ -214,12 +211,7 @@ func parseTier(r *configdoc.Reader, path string, node *yaml.Node, graded string,
 		if n := criterionFields["when"]; n != nil {
 			c.When, c.whenLine = readCondition(r, n, criterionPath+".when", "when is", "when", graded), n.Line
 		}
-		if n := criterionFields["status"]; n != nil {
-			// Text has already said a mapping or list isn't text.
-			if c.Status = r.Text(n, criterionPath+".status"); n.Kind == yaml.ScalarNode && c.Status != StatusPending {
-				r.Errorf(n, criterionPath+".status", "status must be %s, or left out so the check runs", StatusPending)
-			}
-		}
+		c.Pending = r.Bool(criterionFields["pending"], criterionPath+".pending")
 		tier.Criteria = append(tier.Criteria, c)
 	})
 	if len(tier.Criteria) == 0 {
@@ -286,7 +278,7 @@ func (s Spec) conditions() []condition {
 	for i, tier := range s.Tiers {
 		for _, c := range tier.Criteria {
 			// A pending check may read what the blueprint doesn't have yet.
-			if c.Pending() {
+			if c.Pending {
 				continue
 			}
 			path := fmt.Sprintf("spec.tiers[%d].criteria.%s", i, c.ID)

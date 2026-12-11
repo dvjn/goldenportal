@@ -189,7 +189,7 @@ func TestPendingChecksInResults(t *testing.T) {
 	if blueprint.HasErrors(issues) {
 		t.Fatal(issues)
 	}
-	spec := Spec{Blueprint: "service", Tiers: []Tier{{Name: "bronze", Criteria: []Criterion{{ID: "owner"}, {ID: "docs", Status: StatusPending}}}}}
+	spec := Spec{Blueprint: "service", Tiers: []Tier{{Name: "bronze", Criteria: []Criterion{{ID: "owner"}, {ID: "docs", Pending: true}}}}}
 	var ids []string
 	for _, identifier := range []string{"alpha", "bravo"} {
 		var id string

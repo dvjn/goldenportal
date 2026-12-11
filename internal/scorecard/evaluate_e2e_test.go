@@ -268,7 +268,7 @@ func TestBlueprintPublishKeepsScorecardsAnswerable(t *testing.T) {
 	f.publish("blueprints", "service", strings.Replace(gradedYAML, "    tier: {type: string}\n", "    tier: {type: string}\n    language: {type: string}\n", 1))
 }
 
-// pendingScorecard is a scorecard whose gold tier waits on a property the
+// pendingScorecard is a scorecard whose pending checks wait on a property the
 // blueprint doesn't have yet, beside a check on bronze that runs.
 const pendingScorecard = `kind: Scorecard
 metadata: {identifier: pending, title: Pending}
@@ -279,12 +279,12 @@ spec:
       criteria:
         owned: {check: {property: team, op: exists}}
         documented:
-          status: pending
+          pending: true
           check: {property: runbook, op: exists}
     - name: silver
       criteria:
         documentedToo:
-          status: pending
+          pending: true
           when: {property: tier, op: eq, value: critical}
           check: {property: runbook, op: exists}
 `
@@ -306,7 +306,7 @@ func TestPendingChecksWait(t *testing.T) {
 	score := func(n int) *int { return &n }
 	got := f.results("pending")
 	want := map[string]stored{
-		"owned": {tier: "silver", rank: 2, score: score(100), passed: 1, pending: 2, statuses: map[string]string{
+		"owned": {tier: "bronze", rank: 1, score: score(100), passed: 1, pending: 2, statuses: map[string]string{
 			"owned": StatusPassed, "documented": StatusPending, "documentedToo": StatusPending,
 		}},
 		"bare": {tier: "", score: score(0), failed: 1, pending: 2, statuses: map[string]string{
@@ -321,30 +321,47 @@ func TestPendingChecksWait(t *testing.T) {
 		}
 	}
 
-	// Without the pending checks, the same entities get the same tiers.
-	without := `kind: Scorecard
-metadata: {identifier: plain, title: Plain}
+	// A tier with only pending checks isn't reached, nor any above it; one
+	// with a passed check beside a pending one is. Skipped alone still reaches.
+	const earned = `kind: Scorecard
+metadata: {identifier: earned, title: Earned}
 spec:
   blueprint: service
   tiers:
     - name: bronze
       criteria:
         owned: {check: {property: team, op: exists}}
+        documented: {pending: true, check: {property: runbook, op: exists}}
     - name: silver
       criteria:
-        always: {check: {property: team, op: exists}, when: {property: tier, op: eq, value: nothing}}
+        onlyPending: {pending: true, check: {property: runbook, op: exists}}
+    - name: gold
+      criteria:
+        skippedOnly: {when: {property: tier, op: eq, value: nothing}, check: {property: team, op: exists}}
 `
-	f.publish("scorecards", "plain", without)
+	f.publish("scorecards", "earned", earned)
 	f.evaluateQueued()
-	for identifier, w := range f.results("plain") {
-		if g := got[identifier]; g.tier != w.tier {
-			t.Errorf("%s reaches %q with pending checks and %q without", identifier, g.tier, w.tier)
-		}
+	if g := f.results("earned"); g["owned"].tier != "bronze" || g["bare"].tier != "" {
+		t.Errorf("tiers = owned %q, bare %q, want bronze and none (silver has only pending checks, so gold is out of reach)", g["owned"].tier, g["bare"].tier)
+	}
+	const skipped = `kind: Scorecard
+metadata: {identifier: skippedtier, title: Skipped}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        skippedOnly: {when: {property: tier, op: eq, value: nothing}, check: {property: team, op: exists}}
+`
+	f.publish("scorecards", "skippedtier", skipped)
+	f.evaluateQueued()
+	if g := f.results("skippedtier"); g["owned"].tier != "bronze" || g["bare"].tier != "bronze" {
+		t.Errorf("a tier of skipped checks gives %q and %q, want bronze for both", g["owned"].tier, g["bare"].tier)
 	}
 
 	// Publishing without the pending line runs the check, which publishing
 	// refuses while it reads a property the blueprint lacks.
-	runs := strings.Replace(pendingScorecard, "        documented:\n          status: pending\n          check: {property: runbook",
+	runs := strings.Replace(pendingScorecard, "        documented:\n          pending: true\n          check: {property: runbook",
 		"        documented:\n          check: {property: runbook", 1)
 	d, _ := configdoc.DocumentsOf("scorecards")
 	if _, err := d.SaveDraft(f.ctx, "pending", runs); err == nil || !strings.Contains(err.Error(), `service has no property "runbook"`) {
