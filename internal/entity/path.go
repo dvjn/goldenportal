@@ -138,6 +138,8 @@ type reader struct {
 	specs   map[string]blueprint.Spec
 	ladders map[string]blueprint.Ladder
 	strict  bool
+	// typing is how many rollups deep it's looking for a rollup's type.
+	typing int
 }
 
 func (r reader) spec(identifier string) (blueprint.Spec, bool) {
@@ -178,7 +180,7 @@ func (r reader) read(spec blueprint.Spec, alias, path string, hops int) (field, 
 		}
 		return r.scorecard(spec, alias, prop.Scorecard, prop.ID, &prop, rest)
 	case !nested:
-		return propertyField(alias, prop, spec.RetainedBy() == prop.ID), nil
+		return propertyField(alias, r.typed(spec, prop), spec.RetainedBy() == prop.ID), nil
 	case !prop.IsRelation():
 		return field{}, fmt.Errorf("%s follows %s, which isn't a relation or a scorecard", path, name)
 	case prop.Many:
@@ -280,6 +282,8 @@ func propertyField(alias string, prop blueprint.Property, retainedBy bool) field
 		fld.jsonb, fld.many, fld.kind, fld.relation = alias+".relations", prop.Many, "relation", prop.Relation
 	case prop.Compute != "":
 		fld.jsonb, fld.many = alias+".computed", prop.Type == "array"
+	case prop.Refreshed():
+		fld.jsonb, fld.many = alias+".derived", prop.Type == "array"
 	default:
 		fld.jsonb, fld.many = alias+".properties", prop.Type == "array"
 	}

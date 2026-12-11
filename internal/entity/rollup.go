@@ -1,0 +1,485 @@
+package entity
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/dvjn/goldenportal/internal/blueprint"
+	"github.com/dvjn/goldenportal/internal/telemetry"
+	"github.com/dvjn/goldenportal/internal/widget"
+)
+
+// Outer is a filter value standing for a field of the entity a rollup is
+// for, by its path: what $entity and $entity.<property> are in a rollup's
+// query. It compiles to SQL on that entity's row, so one statement works
+// out the rollup of every entity.
+type Outer struct{ Path string }
+
+// parentAlias aliases the entity a rollup is for, apart from the e every
+// query of entities uses.
+const parentAlias = "parent"
+
+func isOuter(value any) bool {
+	_, ok := value.(Outer)
+	return ok
+}
+
+// checkOuter reports a condition comparing with $entity in a way a rollup
+// can't: anything but one value compared as equal, greater or less.
+func (c *compiler) checkOuter(f Filter) error {
+	compared := slices.Contains([]string{OpEq, OpNe, OpGt, OpGte, OpLt, OpLte}, f.Op)
+	if !isOuter(f.Value) && !slices.ContainsFunc(f.Values, isOuter) || compared && f.Values == nil && c.outer != nil {
+		return nil
+	}
+
+	return fmt.Errorf("%s on %s can't compare with $entity; compare it with eq, ne, gt, gte, lt or lte", f.Op, f.Property)
+}
+
+// outerField reads a field of the entity a rollup is for, which must hold
+// one value.
+func (c *compiler) outerField(outer Outer) (field, error) {
+	fld, err := c.reader().read(c.outer.spec, c.outer.alias, outer.Path, 0)
+	if err != nil {
+		return field{}, fmt.Errorf("$entity.%s: %w", outer.Path, err)
+	}
+	if fld.many || fld.kind == "object" {
+		return field{}, fmt.Errorf("$entity.%s holds a list or an object, which a rollup can't compare with", outer.Path)
+	}
+
+	return fld, nil
+}
+
+// equalsOuter matches a field equal to one of the entity a rollup is for,
+// or for lists and many-relations, holding it. On the entity's own jsonb
+// it's a containment, which the GIN index answers for each entity.
+func (c *compiler) equalsOuter(fld field, outer Outer) (string, error) {
+	pf, err := c.outerField(outer)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case fld.jsonb != "":
+		value := pf.json()
+		if fld.many {
+			value = "jsonb_build_array(" + value + ")"
+		}
+		return "(" + fld.jsonb + " @> jsonb_build_object(" + quoteLiteral(fld.key) + ", " + value + "))", nil
+	case fld.column && fld.kind == kindDate:
+		if pf.kind != kindDate {
+			return "", fmt.Errorf("%s is a date, and $entity.%s isn't", fld.title, outer.Path)
+		}
+		return "(" + fld.value + " = " + pf.time() + ")", nil
+	case fld.column && (fld.kind == "integer" || fld.kind == "number"):
+		return "(" + fld.number() + " = " + pf.number() + ")", nil
+	case fld.column:
+		return "(" + textOf(fld) + " = " + textOf(pf) + ")", nil
+	case fld.many:
+		return "(" + fld.value + " @> jsonb_build_array(" + pf.json() + "))", nil
+	}
+
+	return "(" + fld.json() + " = " + pf.json() + ")", nil
+}
+
+// compareOuter compares a number or date with one of the entity a rollup
+// is for.
+func (c *compiler) compareOuter(fld field, f Filter, outer Outer, operator string) (string, error) {
+	pf, err := c.outerField(outer)
+	if err != nil {
+		return "", err
+	}
+	number := func(kind string) bool { return kind == "number" || kind == "integer" }
+	switch {
+	case number(fld.kind) && number(pf.kind):
+		return "(" + fld.number() + " " + operator + " " + pf.number() + ")", nil
+	case fld.kind == kindDate && pf.kind == kindDate:
+		return "(" + fld.time() + " " + operator + " " + pf.time() + ")", nil
+	}
+
+	return "", fmt.Errorf("%s on %s compares numbers or dates, and $entity.%s isn't the same kind", f.Op, f.Property, outer.Path)
+}
+
+// outerValues are what a rollup's filters compare with: $entity, and
+// $entity.<name> for each field of the entity they name.
+func outerValues(r *blueprint.Rollup) map[string][]any {
+	values := map[string][]any{widget.ValueEntity: {Outer{Path: "identifier"}}}
+	for _, f := range r.Filters() {
+		for _, name := range widget.FilterEntityRefs(f) {
+			values[widget.ValueEntity+"."+name] = []any{Outer{Path: name}}
+		}
+	}
+
+	return values
+}
+
+// rolledUp is how a rollup's SQL comes out: jsonb to store as it is, or
+// for a date's min or max, a timestamp to write in the date's format.
+type rolledUp struct {
+	sql string
+	// date is the format a timestamp is stored in, or "" to store the
+	// value as it is.
+	date string
+}
+
+// rollup is SQL for a rollup's value for the entity aliased parentAlias, a
+// scalar subquery giving jsonb, null for nothing to store. s is the
+// blueprint the rollup is on. Its arguments add to c's.
+func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err error) {
+	r := prop.Rollup
+	target, ok := s.Blueprints[r.Query.Blueprint]
+	if r.Query.Blueprint == s.Blueprint.Identifier {
+		target, ok = s.Blueprint, true
+	}
+	if !ok {
+		return rolledUp{}, fmt.Errorf("%s rolls up %s, which isn't published", prop.ID, r.Query.Blueprint)
+	}
+	rc := &compiler{
+		spec: target, specs: s.Blueprints, ladders: s.Ladders, strict: c.strict, args: c.args,
+		outer: &outerScope{spec: s.Blueprint, alias: parentAlias},
+	}
+	// A rollup that doesn't compile adds no arguments, so the rest of the
+	// statement still numbers its own right.
+	defer func() {
+		if err == nil {
+			c.args = rc.args
+		}
+	}()
+
+	where := "e.blueprint_id = " + BlueprintID(target)
+	values := outerValues(r)
+	if f := widget.BindData(r.Query.Filter, values); f != nil {
+		condition, err := rc.compile(*f, 1)
+		if err != nil {
+			return rolledUp{}, err
+		}
+		where += " AND " + condition
+	}
+	of := func(value string) string { return "(SELECT " + value + rc.from() + " WHERE " + where + ")" }
+
+	op, path := r.Op()
+	switch op {
+	case blueprint.OpLatest:
+		fld, err := rc.field(path)
+		if err != nil {
+			return rolledUp{}, err
+		}
+		by, err := rc.field(r.By)
+		if err != nil {
+			return rolledUp{}, err
+		}
+		if by.many || (by.kind != kindDate && by.kind != "number" && by.kind != "integer") {
+			return rolledUp{}, fmt.Errorf("by says which entity is the latest by a date or number, and %s is neither", r.By)
+		}
+		return rolledUp{sql: "(SELECT " + fld.json() + rc.from() + " WHERE " + where +
+			" ORDER BY " + by.sortKey() + " DESC NULLS LAST, e.identifier DESC LIMIT 1)"}, nil
+	case widget.OpMin, widget.OpMax:
+		fld, err := rc.field(path)
+		if err != nil {
+			return rolledUp{}, err
+		}
+		if dated(op, fld) {
+			format := "date-time"
+			if fld.prop != nil && fld.prop.Format == "date" {
+				format = "date"
+			}
+			return rolledUp{sql: of("to_jsonb(" + op + "(" + fld.time() + "))"), date: format}, nil
+		}
+	}
+	aggregate, err := aggregateSQL(rc, Aggregate{Op: op, Path: path, Share: widget.BindData(r.Share, values)})
+	if err != nil {
+		return rolledUp{}, err
+	}
+	if op == widget.OpCount || op == widget.OpDistinct {
+		return rolledUp{sql: of("to_jsonb(" + aggregate + ")")}, nil
+	}
+
+	return rolledUp{sql: of("to_jsonb((" + aggregate + ")::float8)")}, nil
+}
+
+// store is the value to store of what the rollup's SQL gave, or nil for
+// nothing.
+func (r rolledUp) store(raw []byte) (any, error) {
+	var value any
+	if raw == nil {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	text, ok := value.(string)
+	if r.date == "" || !ok {
+		return value, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return nil, err
+	}
+	if r.date == "date" {
+		return at.UTC().Format(time.DateOnly), nil
+	}
+
+	return at.UTC().Format(time.RFC3339Nano), nil
+}
+
+// CheckRollup reports whether a rollup on s's blueprint works out: what its
+// query and op read are fields its blueprint has, of the kind the op
+// takes, and a type written for min, max or latest is the type of the
+// value at their path.
+func CheckRollup(s Schema, prop blueprint.Property) error {
+	c := s.compiler(true)
+	if _, err := c.rollup(s, prop); err != nil {
+		return err
+	}
+	op, path := prop.Rollup.Op()
+	if blueprint.RollupType(op) != "" || prop.Type == "" {
+		return nil
+	}
+	resolved, ok := c.reader().rollupValue(s.Blueprint, prop)
+	if !ok {
+		return nil
+	}
+	if !sameType(prop, resolved) {
+		return fmt.Errorf("%s of %s gives %s, so leave type out or write %s", op, path, describeType(resolved), writeType(resolved))
+	}
+
+	return nil
+}
+
+// sameType reports whether a written type fits the value it's of: the same
+// type and format, or a number for an integer.
+func sameType(written, value blueprint.Property) bool {
+	if written.Type == "number" && value.Type == "integer" {
+		return true
+	}
+
+	return written.Type == value.Type && written.Format == value.Format
+}
+
+func describeType(prop blueprint.Property) string {
+	if prop.Format != "" {
+		return prop.Format
+	}
+
+	return prop.Type
+}
+
+func writeType(prop blueprint.Property) string {
+	if prop.Format != "" {
+		return "type: " + prop.Type + " with format: " + prop.Format
+	}
+
+	return "type: " + prop.Type
+}
+
+// rollupValue is the property a rollup of spec's without a type takes its
+// type from: what its min, max or latest reads, as seen from the
+// blueprint it queries. Rollups reading rollups without one are typed a
+// few deep, since the chain may loop until publishing refuses it.
+func (r reader) rollupValue(spec blueprint.Spec, prop blueprint.Property) (blueprint.Property, bool) {
+	op, path := prop.Rollup.Op()
+	if path == "" || blueprint.RollupType(op) != "" || r.typing >= maxTyping {
+		return blueprint.Property{}, false
+	}
+	target, ok := r.specs[prop.Rollup.Query.Blueprint]
+	if prop.Rollup.Query.Blueprint == spec.Identifier {
+		target, ok = spec, true
+	}
+	if !ok {
+		return blueprint.Property{}, false
+	}
+	inner := reader{specs: r.specs, ladders: r.ladders, typing: r.typing + 1}
+	fld, err := inner.read(target, "e", path, 0)
+	if err != nil {
+		return blueprint.Property{}, false
+	}
+	typed := blueprint.Property{ID: prop.ID}
+	switch {
+	case fld.prop != nil && fld.prop.Type != "" && !fld.prop.IsRelation() && !fld.prop.IsScorecard() && fld.kind != kindTier:
+		typed.Type, typed.Format, typed.Items = fld.prop.Type, fld.prop.Format, fld.prop.Items
+	case fld.kind == kindDate:
+		typed.Type, typed.Format = "string", "date-time"
+	case fld.kind == "relation" && fld.many:
+		typed.Type, typed.Items = "array", &blueprint.Items{Type: "string"}
+	case fld.kind == "relation", fld.kind == kindTier:
+		typed.Type = "string"
+	case fld.kind == "":
+		return blueprint.Property{}, false
+	default:
+		typed.Type = fld.kind
+	}
+
+	return typed, true
+}
+
+// maxTyping caps how many rollups deep a type is looked for.
+const maxTyping = 3
+
+// typed is prop with the type of the value its rollup takes, when it
+// doesn't say.
+func (r reader) typed(spec blueprint.Spec, prop blueprint.Property) blueprint.Property {
+	if prop.Rollup == nil || prop.Type != "" {
+		return prop
+	}
+	if value, ok := r.rollupValue(spec, prop); ok {
+		prop.Type, prop.Format, prop.Items = value.Type, value.Format, value.Items
+	}
+
+	return prop
+}
+
+// rollupPlan is the statements refreshing a blueprint's rollups: one
+// reading a batch of its entities with each rollup's value, and the
+// rollups' properties in the order it gives them.
+type rollupPlan struct {
+	spec  blueprint.Spec
+	props []blueprint.Property
+	read  string
+	args  []any
+	// after and limit are where read takes the identifier a batch starts
+	// after and how many it reads.
+	after, limit int
+	values       []rolledUp
+	// broken are the rollups that don't compile, which store nothing.
+	broken []error
+}
+
+// compileRollups writes the refresh of s's blueprint's rollups, with read
+// empty when it has none. Paths and filters were checked when published,
+// but what they read may have changed since, as when the blueprint a
+// rollup queries drops a property or isn't published yet: such a rollup
+// is left out, so it reads empty, and the others still refresh.
+func compileRollups(s Schema) rollupPlan {
+	plan := rollupPlan{spec: s.Blueprint}
+	if !slices.ContainsFunc(s.Blueprint.Properties, blueprint.Property.Refreshed) {
+		return plan
+	}
+	c := s.compiler(false)
+	columns := ""
+	for _, prop := range s.Blueprint.Properties {
+		if prop.Rollup == nil {
+			continue
+		}
+		value, err := c.rollup(s, prop)
+		if err != nil {
+			plan.broken = append(plan.broken, fmt.Errorf("%s: %w", prop.ID, err))
+			continue
+		}
+		plan.props = append(plan.props, prop)
+		plan.values = append(plan.values, value)
+		columns += ", " + value.sql
+	}
+	after, limit := c.arg(""), c.arg(0)
+	plan.after, plan.limit = len(c.args)-2, len(c.args)-1
+	plan.read = `SELECT parent.id, parent.identifier` + columns + `
+	FROM entities parent
+	WHERE parent.blueprint_id = ` + BlueprintID(s.Blueprint) + ` AND parent.identifier > ` + after + `
+	ORDER BY parent.identifier
+	LIMIT ` + limit
+	plan.args = c.args
+
+	return plan
+}
+
+// refreshBatch works out the rollups of up to limit entities after an
+// identifier, in identifier order, and writes those whose values changed.
+// It says how many it read and wrote and the last identifier.
+func (s Store) refreshBatch(ctx context.Context, plan rollupPlan, after string, limit int) (read, written int, last string, err error) {
+	args := slices.Clone(plan.args)
+	args[plan.after], args[plan.limit] = after, limit
+	rows, err := s.db.QueryContext(ctx, plan.read, args...)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer rows.Close()
+	var ids, derived []string
+	for rows.Next() {
+		var id string
+		raws := make([][]byte, len(plan.props))
+		targets := []any{&id, &last}
+		for i := range raws {
+			targets = append(targets, &raws[i])
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return 0, 0, "", err
+		}
+		values := map[string]any{}
+		for i, prop := range plan.props {
+			value, err := plan.values[i].store(raws[i])
+			if err != nil {
+				return 0, 0, "", fmt.Errorf("%s of %s: %w", prop.ID, last, err)
+			}
+			if value != nil {
+				values[prop.ID] = value
+			}
+		}
+		encoded, err := json.Marshal(values)
+		if err != nil {
+			return 0, 0, "", err
+		}
+		ids, derived = append(ids, id), append(derived, string(encoded))
+		read++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, "", err
+	}
+	rows.Close()
+	if read == 0 {
+		return 0, 0, after, nil
+	}
+	written, err = s.writeDerived(ctx, ids, derived)
+
+	return read, written, last, err
+}
+
+// writeDerived stores each entity's refreshed values where they changed.
+// It locks the rows in identifier order first, the order connections'
+// writes lock them in, so the two can't deadlock on each other. When they
+// were updated stays: the entity's own data didn't change.
+func (s Store) writeDerived(ctx context.Context, ids, derived []string) (int, error) {
+	var written int
+	err := s.db.QueryRowContext(ctx, `
+		WITH v AS (
+			SELECT * FROM unnest($1::uuid[], $2::jsonb[]) AS v (id, derived)
+		), locked AS (
+			SELECT e.id FROM entities e JOIN v ON v.id = e.id
+			WHERE e.derived IS DISTINCT FROM v.derived
+			ORDER BY e.blueprint_id, e.identifier COLLATE "C"
+			FOR UPDATE OF e
+		), written AS (
+			UPDATE entities e SET derived = v.derived
+			FROM v JOIN locked l ON l.id = v.id
+			WHERE e.id = v.id AND e.derived IS DISTINCT FROM v.derived
+			RETURNING 1
+		)
+		SELECT count(*) FROM written`, pq.Array(ids), pq.Array(derived)).Scan(&written)
+
+	return written, err
+}
+
+// RefreshBatchSize is how many entities a refresh works out and writes at
+// a time; tests lower it.
+var RefreshBatchSize = 1000
+
+// refreshAll refreshes the rollups of every entity of s's blueprint, a
+// batch at a time, and says how many it read and wrote.
+func (s Store) refreshAll(ctx context.Context, schema Schema) (read, written int, err error) {
+	plan := compileRollups(schema)
+	if plan.read == "" {
+		return 0, 0, nil
+	}
+	for _, broken := range plan.broken {
+		telemetry.Warn(ctx, "rollup not worked out, so it reads empty", broken, telemetry.Blueprint.String(schema.Blueprint.Identifier))
+	}
+	for after := ""; ; {
+		n, w, last, err := s.refreshBatch(ctx, plan, after, RefreshBatchSize)
+		read, written = read+n, written+w
+		if err != nil || n < RefreshBatchSize {
+			return read, written, err
+		}
+		after = last
+	}
+}
