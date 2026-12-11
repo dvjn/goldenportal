@@ -53,9 +53,11 @@ func TestScorecardFilters(t *testing.T) {
 		},
 		{
 			"a check run, as statuses the GIN on criteria answers", `{"property":"readiness.checks.hasOwner","op":"exists"}`,
-			resultsWhere(`(sr.criteria @> $1::jsonb OR sr.criteria @> $2::jsonb OR sr.criteria @> $3::jsonb)`),
-			[]any{`{"hasOwner":{"status":"passed"}}`, `{"hasOwner":{"status":"failed"}}`, `{"hasOwner":{"status":"skipped"}}`},
+			resultsWhere(`(sr.criteria @> $1::jsonb OR sr.criteria @> $2::jsonb OR sr.criteria @> $3::jsonb OR sr.criteria @> $4::jsonb)`),
+			[]any{`{"hasOwner":{"status":"passed"}}`, `{"hasOwner":{"status":"failed"}}`, `{"hasOwner":{"status":"skipped"}}`, `{"hasOwner":{"status":"pending"}}`},
 		},
+		{"pending checks", `{"property":"readiness.pending","op":"gt","value":0}`, resultsWhere("((sr.pending)::numeric > $1)"), []any{float64(0)}},
+		{"a pending check", `{"property":"readiness.checks.hasOwner","op":"eq","value":"pending"}`, resultsWhere(`(sr.criteria @> $1::jsonb)`), []any{`{"hasOwner":{"status":"pending"}}`}},
 		{"failing", `{"property":"readiness.failing","op":"contains","value":"onCall"}`, resultsWhere(`(sr.criteria @> $1::jsonb)`), []any{`{"onCall":{"status":"failed"}}`}},
 	}
 	for _, test := range tests {

@@ -96,11 +96,11 @@ const (
 )
 
 // CheckStatuses are what a check's status can be.
-var CheckStatuses = []string{"passed", "failed", "skipped"}
+var CheckStatuses = []string{"passed", "failed", "skipped", "pending"}
 
 // ScorecardFields are what a dot after a scorecard property reads of the
 // entity's result, beside checks.<id>, a check's status.
-var ScorecardFields = []string{"score", "passed", "failed", "skipped", "failing"}
+var ScorecardFields = []string{"score", "passed", "failed", "skipped", "pending", "failing"}
 
 // ResultsPath starts a path to an entity's result on any scorecard that
 // grades its blueprint: _scorecards.<id> reads as a scorecard property

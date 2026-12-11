@@ -234,10 +234,16 @@ function CriterionRow({
         <CriterionDetails
           criterion={criterion}
           blueprint={result.blueprint}
-          className={cn(outcome.status === "skipped" && "text-muted-foreground")}
+          className={cn(
+            (outcome.status === "skipped" || outcome.status === "pending") &&
+              "text-muted-foreground",
+          )}
         />
         {outcome.status === "skipped" && (
           <span className="text-xs text-muted-foreground">Doesn't apply to this entity</span>
+        )}
+        {outcome.status === "pending" && (
+          <span className="text-xs text-muted-foreground">Waiting for data</span>
         )}
         {criterion.fix && <span className="text-xs text-muted-foreground">{criterion.fix}</span>}
       </div>

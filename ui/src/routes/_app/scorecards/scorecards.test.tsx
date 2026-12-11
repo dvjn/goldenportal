@@ -84,8 +84,8 @@ const summary: Summary = {
     { name: "silver", count: 0 },
   ],
   criteria: [
-    { identifier: "hasOwner", passed: 2, failed: 1, skipped: 0 },
-    { identifier: "onCall", passed: 0, failed: 2, skipped: 1 },
+    { identifier: "hasOwner", passed: 2, failed: 1, skipped: 0, pending: 0 },
+    { identifier: "onCall", passed: 0, failed: 2, skipped: 1, pending: 3 },
   ],
 };
 
@@ -100,6 +100,7 @@ const ledger: EntityResult = {
   passed: 1,
   failed: 1,
   skipped: 0,
+  pending: 0,
   criteria: { hasOwner: { status: "passed" }, onCall: { status: "failed" } },
 };
 
@@ -361,6 +362,77 @@ describe("a scorecard in the catalog", () => {
         filter: [{ property: "readiness.checks.hasOwner", op: "eq", value: "skipped" }],
       }),
     );
+  });
+
+  it("shows a check waiting for data apart from a skipped one, with its count", async () => {
+    const user = userEvent.setup();
+    const requests = stubApi(catalogRoutes);
+    const { router } = renderRoute("/catalog/service?view=scorecard-readiness");
+
+    expect(
+      await screen.findByRole("link", { name: "Owner is on call: 3 waiting for data" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Owner is on call: 1 skipped" })).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Owner is on call: 3 waiting for data" }));
+    await vi.waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        view: "entities",
+        filter: [{ property: "readiness.checks.onCall", op: "eq", value: "pending" }],
+      }),
+    );
+    expect(requests["GET scorecards/readiness/summary"]).toBeDefined();
+  });
+
+  it("sorts the entities tab by the checks waiting for data", async () => {
+    const user = userEvent.setup();
+    const requests = stubApi(catalogRoutes);
+    const { router } = renderRoute("/catalog/service?view=scorecard-readiness&sort=-score");
+
+    await screen.findByRole("row", { name: /Ledger/ });
+    await user.click(screen.getByRole("button", { name: "Waiting for Data" }));
+    await vi.waitFor(() => {
+      expect(router.state.location.search).toMatchObject({ sort: "-pending" });
+      expect(resultsParam(requests, "sort")).toBe("-pending");
+    });
+  });
+
+  it("marks a check waiting for data on an entity's page, as its own state", async () => {
+    const user = userEvent.setup();
+    stubApi({
+      ...member,
+      "GET blueprints/service": ok(service),
+      "GET catalog/service/entities/ledger": ok({
+        blueprint: "service",
+        identifier: "ledger",
+        title: "Ledger",
+        properties: {},
+        related: {},
+        connection: "registry",
+        createdAt: "2026-10-24T10:00:00Z",
+        updatedAt: "2026-10-24T10:00:00Z",
+        incoming: [],
+      }),
+      "GET catalog/service/scorecards": ok([
+        {
+          ...ledger,
+          pending: 1,
+          criteria: { hasOwner: { status: "passed" }, onCall: { status: "pending" } },
+          scorecard: "readiness",
+          scorecardTitle: "Readiness",
+        },
+      ]),
+      "GET scorecards/readiness": ok(readiness),
+    });
+    renderRoute("/catalog/service/ledger?tab=readiness");
+
+    const marks = within(await screen.findByRole("list", { name: "Criteria" }));
+    expect(marks.getAllByRole("listitem").map((item) => item.title)).toEqual([
+      expect.stringMatching(/: Passed$/),
+      expect.stringMatching(/: Waiting for Data$/),
+    ]);
+    await user.click(screen.getByRole("button", { name: /Silver/ }));
+    expect(await screen.findByText("Waiting for data")).toBeInTheDocument();
+    expect(screen.queryByText("Doesn't apply to this entity")).toBeNull();
   });
 
   it("shows a status it doesn't know, stored before an evaluation, as skipped", async () => {

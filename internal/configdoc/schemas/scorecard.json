@@ -59,7 +59,11 @@
           "$ref": "#/$defs/filter",
           "description": "A filter on the blueprint's entities; the check only applies to those it matches and the rest skip it, such as {property: tier, op: eq, value: critical}."
         },
-        "fix": { "type": "string", "description": "What to do when the check fails, shown to the entity's owners." }
+        "fix": { "type": "string", "description": "What to do when the check fails, shown to the entity's owners." },
+        "status": {
+          "const": "pending",
+          "description": "Marks a check that waits for data, such as a property a later feature adds. It isn't run and counts for no tier, and shows as Waiting for Data. Leave it out for a check that runs."
+        }
       },
       "required": ["check"],
       "additionalProperties": false
