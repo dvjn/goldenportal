@@ -880,6 +880,9 @@ func (p *gitlabPull) pullProject(ctx context.Context, project map[string]any) (e
 				return page(gitlabEnvironments, nil)(environments, at)
 			})
 		}},
+		{[]string{gitlabProtectedEnvironments}, func(ctx context.Context) error {
+			return gitlabPaidAnswer(ctx, p.client, base, simple(gitlabProtectedEnvironments, "protected_environments")(ctx))
+		}},
 	}
 	for _, s := range steps {
 		if !p.wantsAny(s.resources) || !gitlabEnabled(project, s.resources[0]) {
@@ -898,19 +901,46 @@ func (p *gitlabPull) step(ctx context.Context, resources []string, fullPath, sco
 	ctx, span := telemetry.Start(ctx, "read "+resources[0], telemetry.Resource.String(resources[0]))
 	err := run(ctx)
 	if apiGone(err) {
-		err = p.unlessGone(ctx, base, err)
+		err = gitlabUnlessGone(ctx, p.client, base, err)
 	}
 	telemetry.End(span, err)
 
 	return p.fail(ctx, resources, fullPath, scope, err)
 }
 
-// unlessGone is err, a 404 on part of a project, unless the project is gone
-// since it was listed, which has nothing more to read.
-func (p *gitlabPull) unlessGone(ctx context.Context, base string, err error) error {
+// gitlabPaidAnswer is what reading a paid feature of the project at base
+// came to, err. GitLab refuses one for want of the role or the tier with a
+// 403, and an instance without the paid tiers' API answers it isn't there,
+// while the project is, which is as much a refusal. Either is how the
+// instance or the token is set up, so it's settled from the first sync. One
+// gone since it was listed has nothing to read, and one that can't be read
+// again fails as that says.
+func gitlabPaidAnswer(ctx context.Context, client *gitlabClient, base string, err error) error {
+	if apiGone(err) {
+		switch again := gitlabUnlessGone(ctx, client, base, err); {
+		case again == nil:
+			return nil
+		case again != err:
+			return again
+		}
+	} else if !isRefusal(err) {
+		return err
+	}
+
+	return refusedError{err: err, settled: "Reading it takes " + gitlabPaidNeeds}
+}
+
+// gitlabUnlessGone is err, a 404 on part of a project, unless the project
+// is gone since it was listed, which has nothing more to read, or the
+// failure to read the project again, which says nothing either way.
+func gitlabUnlessGone(ctx context.Context, client *gitlabClient, base string, err error) error {
 	var project map[string]any
-	if _, again := p.client.get(ctx, strings.TrimSuffix(base, "/"), &project); apiGone(again) {
+	_, again := client.get(ctx, strings.TrimSuffix(base, "/"), &project)
+	switch {
+	case apiGone(again):
 		return nil
+	case again != nil:
+		return again
 	}
 
 	return err

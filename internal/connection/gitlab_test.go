@@ -61,6 +61,7 @@ func gitlabBlueprints(withGroups bool) []string {
 		{"runners", "runner", "{identifier: .id}", ""},
 		{"deployments", "deployment", "{identifier: .id}", ""},
 		{"environments", "environment", `{identifier: ._project + "/" + .name}`, ""},
+		{"protected_environments", "protected-environment", `{identifier: ._project + "/" + .name}`, ""},
 		{"members", "member", `{identifier: ._group + "/" + .username}`, ""},
 	} {
 		if !withGroups && (b.resource == "groups" || b.resource == "members") {
@@ -327,11 +328,19 @@ func TestGitLabPull(t *testing.T) {
 		{gitlabEnvironments, []string{"_lastDeployment", "id"}, "22,21,22,21,22,21"},
 		{gitlabReleases, []string{"_project"}, "acme/api,acme/api,acme/platform/web,acme/platform/web,octo/tools,octo/tools"},
 		{gitlabProjects, []string{"_defaultBranch", "commit", "id"}, "ma1n,ma1n,ma1n"},
+		// acme/api protects production, the others nothing.
+		{gitlabProtectedEnvironments, []string{"_project"}, "acme/api"},
+		{gitlabProtectedEnvironments, []string{"name"}, "production"},
 	}
 	for _, c := range checks {
 		if got := gitlabField(pulled[c.resource], c.path...); got != gitlabSorted(c.want) {
 			t.Errorf("%s %v = %s, want %s", c.resource, c.path, got, c.want)
 		}
+	}
+	// As GitLab gives them, with their rules.
+	if pe := pulled[gitlabProtectedEnvironments]; len(pe) != 1 || valueAt(pe[0], "approval_rules") == nil || pe[0]["deploy_access_levels"] == nil ||
+		pe[0]["required_approval_count"] != float64(0) {
+		t.Errorf("protected environments = %v, want GitLab's objects", pe)
 	}
 	for _, project := range pulled[gitlabProjects] {
 		if _, ok := project["cicd_catalog_enabled"]; ok || project["permissions"] != nil || len(project) != len(pulled[gitlabProjects][0]) {
@@ -453,16 +462,17 @@ var gitlabAdded = map[string][]string{
 	gitlabProjects: {
 		"defaultBranch", "ciConfig", "latestPipeline", "files", "mergeChecks", "vulnerabilities", "dependencies",
 	},
-	gitlabTags:          {"project"},
-	gitlabMergeRequests: {"project"},
-	gitlabIssues:        {"project"},
-	gitlabReleases:      {"project"},
-	gitlabPipelines:     {"project"},
-	gitlabJobs:          append([]string{"project", "attempt", "retried", "attempts", "failedAttempts", "flaky"}, gitlabWaitNames...),
-	gitlabJobAttempts:   append([]string{"project", "attempt", "retried", "attempts", "failedAttempts", "flaky"}, gitlabWaitNames...),
-	gitlabRunners:       gitlabRunnerNames,
-	gitlabDeployments:   {"project", "approvalRequired", "approvals", "approvedAt", "approvalSeconds", "waitSeconds"},
-	gitlabEnvironments:  {"project", "lastDeployment"},
+	gitlabTags:                  {"project"},
+	gitlabMergeRequests:         {"project"},
+	gitlabIssues:                {"project"},
+	gitlabReleases:              {"project"},
+	gitlabPipelines:             {"project"},
+	gitlabJobs:                  append([]string{"project", "attempt", "retried", "attempts", "failedAttempts", "flaky"}, gitlabWaitNames...),
+	gitlabJobAttempts:           append([]string{"project", "attempt", "retried", "attempts", "failedAttempts", "flaky"}, gitlabWaitNames...),
+	gitlabRunners:               gitlabRunnerNames,
+	gitlabDeployments:           {"project", "approvalRequired", "approvals", "approvedAt", "approvalSeconds", "waitSeconds"},
+	gitlabEnvironments:          {"project", "lastDeployment"},
+	gitlabProtectedEnvironments: {"project"},
 }
 
 func TestGitLabPullAddsFields(t *testing.T) {
@@ -726,13 +736,73 @@ func TestGitLabPullExcludesArchived(t *testing.T) {
 func TestGitLabEnabled(t *testing.T) {
 	project := gitlabFixtureProject("1")
 	project["builds_access_level"] = "disabled"
-	for _, resource := range []string{gitlabDeployments, gitlabEnvironments, gitlabPipelines} {
+	for _, resource := range []string{gitlabDeployments, gitlabEnvironments, gitlabPipelines, gitlabProtectedEnvironments} {
 		if gitlabEnabled(project, resource) {
 			t.Errorf("%s is read from a project with CI/CD off", resource)
 		}
 	}
 	if !gitlabEnabled(project, gitlabTags) {
 		t.Error("tags aren't read from a project with CI/CD off")
+	}
+}
+
+// TestGitLabPullRefusedPaidFeatures checks GitLab refusing a paid feature,
+// for want of the tier or the role, or on an instance without the paid
+// tiers' API, is a refusal settled from the first sync, which keeps what
+// was read of it before and warns rather than fails, while a project gone
+// since it was listed has nothing to read, and any other failure fails it
+// as such.
+func TestGitLabPullRefusedPaidFeatures(t *testing.T) {
+	shortenGitLabWaits(t)
+	f := newGitLabFixture(t)
+	_, config := gitlabSpec(t, gitlabProjectYAML("acme/api"), f.url())
+	pullReport := func(resources ...string) Report {
+		t.Helper()
+		report, err := config.Pull(t.Context(), nil, PullRequest{Resources: resources, Warn: func(string) {}},
+			func(string, []Item) error { return nil })
+		if err != nil || len(report.Failed) != 0 {
+			t.Fatalf("report = %+v, err = %v", report, err)
+		}
+		return report
+	}
+	pull := func() []ScopeFailure { return pullReport(gitlabProtectedEnvironments).ScopeFailures }
+	// A refusal warns on the first sync, with what reading them takes.
+	refused := func(report Report) bool {
+		failures := report.ScopeFailures
+		failed, warning := failureText(report)
+		return len(failures) == 1 && failures[0].Resource == gitlabProtectedEnvironments && failures[0].Scope == "1" && failures[0].Refused &&
+			failed == "" && strings.Contains(warning, "Reading it takes GitLab Premium or Ultimate, and at least the Maintainer role there")
+	}
+	f.answer("/projects/1/protected_environments", gitlabNotFound)
+	if report := pullReport(gitlabProtectedEnvironments); !refused(report) {
+		t.Errorf("not found: failures %+v, want a settled refusal", report.ScopeFailures)
+	}
+	f.deny("/protected_environments")
+	if report := pullReport(gitlabProtectedEnvironments); !refused(report) {
+		t.Errorf("forbidden: failures %+v, want a settled refusal", report.ScopeFailures)
+	}
+	f.allow()
+	// Refusing any other resource fails the sync until it lasts.
+	f.deny("/repository/tags")
+	if failed, warning := failureText(pullReport(gitlabTags)); !strings.Contains(failed, "tags of acme/api") || warning != "" {
+		t.Errorf("tags forbidden: failed %q, warning %q, want it failed", failed, warning)
+	}
+	f.allow()
+	f.answer("/projects/1/protected_environments", gitlabNotFound)
+	f.answer("/projects/1", gitlabNotFound)
+	if failures := pull(); len(failures) != 0 {
+		t.Errorf("project gone: failures %+v, want none", failures)
+	}
+	// Not found, while the project can't be read again, says nothing of
+	// a refusal.
+	f.answer("/projects/1/protected_environments", gitlabNotFound)
+	f.answer("/projects/1", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if failures := pull(); len(failures) != 1 || failures[0].Refused {
+		t.Errorf("project unread: failures %+v, want a failure that isn't a refusal", failures)
+	}
+	f.answer("/projects/1/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if failures := pull(); len(failures) != 1 || failures[0].Refused {
+		t.Errorf("a server error: failures %+v, want a failure that isn't a refusal", failures)
 	}
 }
 
@@ -1065,6 +1135,13 @@ func TestGitLabCheck(t *testing.T) {
 		"The token can't read pipelines, jobs, job_attempts and runners of octo/tools; give its user at least the Reporter role there, or turn those features on for it."
 	if got := check(config); got != want {
 		t.Errorf("check = %s\nwant    %s", got, want)
+	}
+	f.denied = nil
+	// A paid feature GitLab refuses is a warning, as it may be the tier.
+	f.deny("/protected_environments")
+	if got := check(config); got != "warning: The token can't read protected_environments of octo/tools; they take GitLab Premium or Ultimate, "+
+		"and at least the Maintainer role there. Syncs keep what they read of them before." {
+		t.Errorf("check of a refused paid feature = %s", got)
 	}
 	f.denied = nil
 

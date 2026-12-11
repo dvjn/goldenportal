@@ -88,12 +88,30 @@ func (p *pullRun) fail(ctx context.Context, resources []string, where, scope str
 			p.failures[resource] = append(p.failures[resource], failure)
 			continue
 		}
+		var refusal refusedError
+		errors.As(err, &refusal)
 		p.scoped = append(p.scoped, ScopeFailure{
-			Resource: resource, Scope: scope, Err: failure, Refused: apiStatus(err) == http.StatusForbidden,
+			Resource: resource, Scope: scope, Err: failure, Refused: isRefusal(err), lasting: refusal.settled != "", settled: refusal.settled,
 		})
 	}
 
 	return nil
+}
+
+// refusedError is a system refusing access, as it may say another way than
+// a 403, such as answering that a feature it doesn't offer isn't there.
+// settled, when set, says why the refusal lasts from the first sync.
+type refusedError struct {
+	err     error
+	settled string
+}
+
+func (e refusedError) Error() string { return e.err.Error() }
+
+// isRefusal reports whether err is a system refusing access, which, unlike
+// most failures, tends to last.
+func isRefusal(err error) bool {
+	return apiStatus(err) == http.StatusForbidden || errors.As(err, new(refusedError))
 }
 
 // unlist records why a listing of scopes, what, such as a group's

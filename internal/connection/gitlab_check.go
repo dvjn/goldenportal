@@ -15,8 +15,8 @@ import (
 // Check signs in, reaches each group and project the config lists, reads
 // one page of each resource asked for from the first of them, and checks
 // it can set up the webhooks, saying in one go what access is missing. What
-// stops only the webhooks it warns of, since syncs still read everything
-// without them.
+// stops only the webhooks, or paid features the instance may not have, it
+// warns of.
 func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckRequest) error {
 	client, err := newGitLabClient(c)
 	if err != nil {
@@ -30,7 +30,7 @@ func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckR
 		return errors.New(sentence(err.Error()))
 	}
 
-	var group, project []string
+	var group, project, paid []string
 	for _, resource := range request.Resources {
 		probe := gitlabResourceNamed(resource).probe
 		fromGroups := slices.Contains(gitlabGroupResources, resource)
@@ -48,6 +48,8 @@ func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckR
 		var page any
 		_, err := client.get(ctx, kind+idOf(on["id"])+"/"+probe+"?per_page=1", &page)
 		switch {
+		case gitlabRefused(err) && gitlabResourceNamed(resource).paid:
+			paid = append(paid, resource)
 		case gitlabRefused(err) && fromGroups:
 			group = append(group, resource)
 		case gitlabRefused(err):
@@ -69,6 +71,10 @@ func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckR
 	warnings, err := check.webhookWarnings(ctx, request)
 	if err != nil {
 		return err
+	}
+	if len(paid) > 0 {
+		warnings = append(warnings, fmt.Sprintf("The token can't read %s of %s; they take "+gitlabPaidNeeds+". "+
+			"Syncs keep what they read of them before.", sentenceList(paid), check.project["path_with_namespace"]))
 	}
 	for _, warning := range warnings {
 		request.Warn(warning)

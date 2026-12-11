@@ -24,19 +24,20 @@ type GitLabConfig struct {
 }
 
 const (
-	gitlabGroups        = "groups"
-	gitlabProjects      = "projects"
-	gitlabTags          = "tags"
-	gitlabMergeRequests = "merge_requests"
-	gitlabIssues        = "issues"
-	gitlabReleases      = "releases"
-	gitlabPipelines     = "pipelines"
-	gitlabJobs          = "jobs"
-	gitlabJobAttempts   = "job_attempts"
-	gitlabRunners       = "runners"
-	gitlabDeployments   = "deployments"
-	gitlabEnvironments  = "environments"
-	gitlabMembers       = "members"
+	gitlabGroups                = "groups"
+	gitlabProjects              = "projects"
+	gitlabTags                  = "tags"
+	gitlabMergeRequests         = "merge_requests"
+	gitlabIssues                = "issues"
+	gitlabReleases              = "releases"
+	gitlabPipelines             = "pipelines"
+	gitlabJobs                  = "jobs"
+	gitlabJobAttempts           = "job_attempts"
+	gitlabRunners               = "runners"
+	gitlabDeployments           = "deployments"
+	gitlabEnvironments          = "environments"
+	gitlabProtectedEnvironments = "protected_environments"
+	gitlabMembers               = "members"
 )
 
 // gitlabResource is one of the connector's resources, and how it's read.
@@ -55,7 +56,14 @@ type gitlabResource struct {
 	// any, only syncs keep it current: groups and members have their events
 	// only on group webhooks, which are for GitLab's paid tiers.
 	events []string
+	// paid is a feature of GitLab's paid tiers that takes the Maintainer
+	// role to read, so GitLab refusing it may be how the instance is set
+	// up, which the check warns of rather than failing.
+	paid bool
 }
+
+// gitlabPaidNeeds is what reading a paid resource takes.
+const gitlabPaidNeeds = "GitLab Premium or Ultimate, and at least the Maintainer role there"
 
 // gitlabTable is every resource. A project comes with pushes and pipelines
 // on its default branch, whose head, CI config and latest pipeline it
@@ -80,6 +88,8 @@ var gitlabTable = []gitlabResource{
 	// CI/CD is off, whatever its environments setting says.
 	{name: gitlabDeployments, features: []string{"builds", "environments"}, probe: "deployments", events: []string{"deployment_events"}},
 	{name: gitlabEnvironments, features: []string{"builds", "environments"}, probe: "environments", events: []string{"deployment_events"}},
+	// GitLab sends no event when an environment's protection changes.
+	{name: gitlabProtectedEnvironments, features: []string{"builds", "environments"}, probe: "protected_environments", paid: true},
 	{name: gitlabMembers, fromGroups: true, probe: "members"},
 }
 

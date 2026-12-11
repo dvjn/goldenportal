@@ -27,6 +27,17 @@ func TestLastingRefusals(t *testing.T) {
 		t.Fatalf("failed %q, warning %q", failed, warning)
 	}
 
+	// A refusal settled from the first sync warns at once, saying why.
+	settled := Report{ScopeFailures: []ScopeFailure{
+		{Resource: "protected_environments", Scope: "7", Refused: true, lasting: true, settled: "Reading it takes a paid tier", Err: errors.New("protected_environments of acme/sec: 403")},
+	}}
+	markLasting(&settled, [][]failedScope{{}, {}})
+	failed, warning = failureText(settled)
+	if !settled.ScopeFailures[0].lasting || failed != "" ||
+		warning != "protected_environments of acme/sec: 403. Reading it takes a paid tier, so it holds back deleting only what was read from there." {
+		t.Errorf("settled: failed %q, warning %q", failed, warning)
+	}
+
 	fresh := Report{ScopeFailures: []ScopeFailure{{Resource: "deployments", Scope: "7", Refused: true}}}
 	markLasting(&fresh, [][]failedScope{{refused("7")}})
 	if fresh.ScopeFailures[0].lasting {

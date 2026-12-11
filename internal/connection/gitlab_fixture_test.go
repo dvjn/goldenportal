@@ -374,6 +374,18 @@ func (f *gitlabFixture) serveProject(w http.ResponseWriter, r *http.Request, id,
 		}), q),
 		"environments": {{"id": float64(1), "name": "production"}, {"id": float64(2), "name": "staging"}},
 	}
+	// acme/api's production takes an approval from a Maintainer; the other
+	// projects protect none of their environments.
+	if id == "1" {
+		lists["protected_environments"] = []map[string]any{{
+			"name": "production", "required_approval_count": float64(0),
+			"deploy_access_levels": []any{map[string]any{"id": float64(12), "access_level": float64(40), "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "group_inheritance_type": float64(0)}},
+			"approval_rules":       []any{map[string]any{"id": float64(38), "access_level": float64(40), "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "required_approvals": float64(1), "group_inheritance_type": float64(0)}},
+		}}
+	}
+	if id != "1" {
+		lists["protected_environments"] = []map[string]any{}
+	}
 	switch {
 	case rest == "issues" && id == "2":
 		f.reply(w, http.StatusForbidden, map[string]any{"message": "403 Forbidden"})

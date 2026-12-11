@@ -92,8 +92,13 @@ type ScopeFailure struct {
 	// Refused is whether the system refused access, which, unlike most
 	// failures, tends to last.
 	Refused bool
-	// lasting is a refusal the syncs before met too, run after run.
+	// lasting is a refusal the syncs before met too, run after run, or
+	// one settled from the first.
 	lasting bool
+	// settled says why a refusal lasts from the first sync, such as what a
+	// feature of the system's paid tiers takes, in place of the syncs it
+	// lasted.
+	settled string
 }
 
 // PullRequest is what one sync asks a Puller for.

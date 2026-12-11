@@ -272,6 +272,18 @@
         },
         {
           "connection": "gitlab",
+          "resource": "protected_environments",
+          "entity": {
+            "identifier": "._project + \"/\" + .name",
+            "title": ".name",
+            "properties": {
+              "repo": "._project",
+              "requiredApprovals": "[.required_approval_count // 0, ((.approval_rules // []) | map(.required_approvals) | add // 0)] | max"
+            }
+          }
+        },
+        {
+          "connection": "gitlab",
           "resource": "members",
           "filter": ".state == \"active\"",
           "entity": {

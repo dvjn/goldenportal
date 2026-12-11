@@ -182,7 +182,7 @@ func markLasting(report *Report, earlier [][]failedScope) {
 		return
 	}
 	for i, f := range report.ScopeFailures {
-		if !f.Refused {
+		if !f.Refused || f.lasting {
 			continue
 		}
 		lasting := true
@@ -195,16 +195,22 @@ func markLasting(report *Report, earlier [][]failedScope) {
 
 // failureText says what a pull couldn't read, as the run records it: an
 // error for what held back deletes, and a warning for refusals that have
-// lasted, which hold back only their own scope's.
+// lasted, or are settled from the first, which hold back only their own
+// scope's.
 func failureText(report Report) (failed, warning string) {
-	byResource, lasting := map[string][]error{}, map[string][]error{}
+	byResource, lasting, settled := map[string][]error{}, map[string][]error{}, map[string][]error{}
+	why := map[string]string{}
 	for resource, err := range report.Failed {
 		byResource[resource] = append(byResource[resource], err)
 	}
 	for _, f := range report.ScopeFailures {
-		if f.lasting {
+		switch {
+		case f.settled != "":
+			settled[f.Resource] = append(settled[f.Resource], f.Err)
+			why[f.Resource] = f.settled
+		case f.lasting:
 			lasting[f.Resource] = append(lasting[f.Resource], f.Err)
-		} else {
+		default:
 			byResource[f.Resource] = append(byResource[f.Resource], f.Err)
 		}
 	}
@@ -224,10 +230,15 @@ func failureText(report Report) (failed, warning string) {
 	for _, err := range report.Unlisted {
 		reasons = append(reasons, err.Error())
 	}
+	var warnings []string
 	if refused := summarize(lasting); len(refused) > 0 {
-		warning = fmt.Sprintf("%s. Refused on each of the last %d syncs, so it holds back deleting only what was read from there.",
-			strings.Join(refused, "; "), lastingRuns)
+		warnings = append(warnings, fmt.Sprintf("%s. Refused on each of the last %d syncs, so it holds back deleting only what was read from there.",
+			strings.Join(refused, "; "), lastingRuns))
+	}
+	for _, resource := range slices.Sorted(maps.Keys(settled)) {
+		warnings = append(warnings, fmt.Sprintf("%s. %s, so it holds back deleting only what was read from there.",
+			summarize(map[string][]error{resource: settled[resource]})[0], why[resource]))
 	}
 
-	return strings.Join(reasons, "; "), warning
+	return strings.Join(reasons, "; "), strings.Join(warnings, " ")
 }
