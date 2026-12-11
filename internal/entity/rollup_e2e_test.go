@@ -498,3 +498,45 @@ func TestCheckRollupsWhenPublishing(t *testing.T) {
 		t.Errorf("loop: %+v (%v), want %q", issues, err, want)
 	}
 }
+
+// TestRollupLoopsCaughtWhicheverIsPublishedLast checks a loop through a
+// lookup a rollup filters on is refused whichever of its two blueprints
+// is published last, though the one closing it last may have no rollup
+// of its own.
+func TestRollupLoopsCaughtWhicheverIsPublishedLast(t *testing.T) {
+	team := `kind: Blueprint
+metadata: {identifier: team, title: Team}
+spec:
+  properties:
+    topRepo: {relation: repository}
+    label: {lookup: topRepo.teamsLabelled}
+`
+	repository := strings.Replace(rollupRepositoryYAML, "  catalog:",
+		"    teamsLabelled: {rollup: {query: {blueprint: team, filter: {property: label, op: eq, value: 1}}}}\n  catalog:", 1)
+	const loop = "repository.teamsLabelled reads repository.teamsLabelled"
+	for _, test := range []struct {
+		name, first, firstSource, lastSource, path, message string
+	}{
+		{
+			"team last", "repository", repository, team, "spec",
+			"rollups can't read each other in a loop, and publishing this closes one: " + loop,
+		},
+		{
+			"repository last", "team", team, repository, "spec.properties.teamsLabelled.rollup",
+			"rollups can't read each other in a loop, and this one reads itself: " + loop,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRollupFixture(t)
+			f.republish(test.first, test.firstSource)
+			spec, issues := blueprint.Parse(test.lastSource)
+			if blueprint.HasErrors(issues) {
+				t.Fatal(issues)
+			}
+			issues, err := CheckRollups(t.Context(), f.db, spec)
+			if err != nil || len(issues) != 1 || issues[0].Path != test.path || issues[0].Message != test.message {
+				t.Errorf("%+v (%v), want %q at %s", issues, err, test.message, test.path)
+			}
+		})
+	}
+}

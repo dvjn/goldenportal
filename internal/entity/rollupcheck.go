@@ -14,14 +14,17 @@ import (
 // CheckRollups checks a blueprint's rollups as publishing it would leave
 // them: each works out over the blueprint it queries, which not yet
 // published is a warning, and none reads itself through other rollups and
-// the scorecards that read them.
+// the scorecards that read them. A blueprint without any can close such a
+// loop too, as through a lookup another blueprint's rollup filters on, so
+// every blueprint is checked, whichever is published last.
 func CheckRollups(ctx context.Context, db configdoc.DB, spec blueprint.Spec) ([]configdoc.Issue, error) {
-	if !slices.ContainsFunc(spec.Properties, blueprint.Property.Refreshed) {
-		return nil, nil
-	}
 	published, err := blueprint.Published(ctx, db)
 	if err != nil {
 		return nil, err
+	}
+	refreshes := func(s blueprint.Spec) bool { return slices.ContainsFunc(s.Properties, blueprint.Property.Refreshed) }
+	if !refreshes(spec) && !slices.ContainsFunc(slices.Collect(maps.Values(published)), refreshes) {
+		return nil, nil
 	}
 	ladders, err := blueprint.Ladders(ctx, db)
 	if err != nil {
@@ -56,8 +59,46 @@ func CheckRollups(ctx context.Context, db configdoc.DB, spec blueprint.Spec) ([]
 		}
 	}
 
-	return issues, nil
+	return append(issues, closedLoops(published, specs, ladders, spec.Identifier)...), nil
 }
+
+// closedLoops reports the loops through other blueprints' refreshed
+// properties that publishing identifier would close, going from what's
+// published to specs: those its own properties are in are reported on them.
+func closedLoops(published, specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladder, identifier string) []configdoc.Issue {
+	var issues []configdoc.Issue
+	seen := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(specs)) {
+		if name == identifier {
+			continue
+		}
+		for _, prop := range specs[name].Properties {
+			if !prop.Refreshed() {
+				continue
+			}
+			start := readNode{blueprint: name, property: prop.ID}
+			loop := rollupLoop(specs, ladders, start)
+			if loop == "" || rollupLoop(published, ladders, start) != "" {
+				continue
+			}
+			// Each node of one loop finds it; report it once, and not at all
+			// when it runs through one of identifier's own.
+			nodes := slices.Compact(slices.Sorted(slices.Values(strings.Split(loop, " reads "))))
+			own := slices.ContainsFunc(nodes, func(node string) bool { return strings.HasPrefix(node, identifier+".") })
+			if key := strings.Join(nodes, "\x00"); !own && !seen[key] {
+				seen[key] = true
+				issues = append(issues, configdoc.Issue{
+					Severity: configdoc.SeverityError, Path: "spec",
+					Message: closedLoopMessage + loop,
+				})
+			}
+		}
+	}
+
+	return issues
+}
+
+const closedLoopMessage = "rollups can't read each other in a loop, and publishing this closes one: "
 
 // ScorecardLoop says how a scorecard's results read themselves through
 // rollups of its tiers, as ladders has it, or "" when they don't.
