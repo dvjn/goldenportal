@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,9 +161,9 @@ func TestResultsNarrowByFilter(t *testing.T) {
 	spec := Spec{Blueprint: "service", Tiers: []Tier{{Name: "bronze"}, {Name: "silver"}}}
 	// The filter's values follow the query's own, before the rest.
 	hasOwner := func(status string) string { return `{"hasOwner":{"status":"` + status + `"}}` }
-	columns := []string{"b", "e", "t", "changed", "at", "tier", "score", "p", "f", "s", "c", "k0", "k1", "k2", "k3"}
+	columns := []string{"b", "e", "t", "changed", "at", "tier", "score", "p", "f", "s", "w", "c", "k0", "k1", "k2", "k3"}
 	result := func(rows *sqlmock.Rows, identifier string) *sqlmock.Rows {
-		return rows.AddRow("service", identifier, "Ledger", time.Time{}, time.Time{}, "silver", 80, 4, 1, 0, []byte(`{}`),
+		return rows.AddRow("service", identifier, "Ledger", time.Time{}, time.Time{}, "silver", 80, 4, 1, 0, 0, []byte(`{}`),
 			"2", "80", `"Ledger"`, `"`+identifier+`"`)
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(`(sr.criteria @> $3::jsonb OR sr.criteria @> $4::jsonb)`)+`.*`+regexp.QuoteMeta(`ORDER BY r.tier_rank, r.score ASC NULLS FIRST, e.title, e.identifier`)).
@@ -211,7 +212,7 @@ func TestResultsRequestChecksSortAndPaging(t *testing.T) {
 	if q.Search != "led" || q.Sort != "-tier" || q.Cursor != "" || q.PageSize != 10 {
 		t.Errorf("query = %+v", q)
 	}
-	for _, sort := range []string{"", "tier", "score", "-score", "passed", "-failed", "skipped"} {
+	for _, sort := range []string{"", "tier", "score", "-score", "passed", "-failed", "skipped", "pending"} {
 		if _, err := (ResultsRequest{Sort: sort}).query(); err != nil {
 			t.Errorf("sort %q: %v", sort, err)
 		}
@@ -222,7 +223,7 @@ func TestResultsRequestChecksSortAndPaging(t *testing.T) {
 		req  ResultsRequest
 		want string
 	}{
-		{"unknown sort", ResultsRequest{Sort: "title"}, `sort must be tier, score, passed, failed or skipped, with a leading - for descending, not "title"`},
+		{"unknown sort", ResultsRequest{Sort: "title"}, `sort must be tier, score, passed, failed, skipped or pending, with a leading - for descending, not "title"`},
 		{"doubled minus", ResultsRequest{Sort: "--tier"}, "sort must be"},
 		{"bad size", ResultsRequest{Size: 7}, "size must be"},
 	}
@@ -245,6 +246,7 @@ func TestResultOrder(t *testing.T) {
 		{"score", "r.score ASC NULLS FIRST, r.tier_rank, e.title, e.identifier"},
 		{"-failed", "r.failed DESC, r.tier_rank DESC, r.score DESC NULLS LAST, e.title, e.identifier"},
 		{"skipped", "r.skipped, r.tier_rank, r.score ASC NULLS FIRST, e.title, e.identifier"},
+		{"-pending", "r.pending DESC, r.tier_rank DESC, r.score DESC NULLS LAST, e.title, e.identifier"},
 	}
 	for _, test := range tests {
 		if got := resultOrder(test.sort).SQL(); got != test.want {
@@ -264,7 +266,7 @@ func TestNoErroredStatus(t *testing.T) {
 	specs := map[string]blueprint.Spec{"service": graded}
 	ladders := Ladders(map[string]Spec{"readiness": mustParse(t, readinessYAML)})
 	for raw, want := range map[string]string{
-		`{"property": "readiness.checks.hasOwner", "op": "eq", "value": "errored"}`: "passed, failed, skipped, not \"errored\"",
+		`{"property": "readiness.checks.hasOwner", "op": "eq", "value": "errored"}`: "passed, failed, skipped, pending, not \"errored\"",
 		`{"property": "readiness.errored", "op": "gt", "value": 0}`:                 "readiness.errored isn't on a scorecard result",
 	} {
 		f, err := entity.ParseFilter(raw)
@@ -274,5 +276,84 @@ func TestNoErroredStatus(t *testing.T) {
 		if err := entity.CheckFilter(entity.Schema{Blueprint: graded, Blueprints: specs, Ladders: ladders}, *f); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", raw, err, want)
 		}
+	}
+}
+
+const pendingYAML = `kind: Scorecard
+metadata: {identifier: readiness, title: Readiness}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        hasOwner: {check: {property: owner, op: exists}}
+        hasRunbook:
+          status: pending
+          when: {property: tier, op: eq, value: critical}
+          check: {property: runbook, op: exists}
+`
+
+func TestParsePendingCriterion(t *testing.T) {
+	spec := mustParse(t, pendingYAML)
+	if c := spec.Tiers[0].Criteria[0]; c.Pending() || c.Status != "" {
+		t.Errorf("hasOwner = %+v, want it to run", c)
+	}
+	if c := spec.Tiers[0].Criteria[1]; !c.Pending() || c.When == nil || c.Check.Property != "runbook" {
+		t.Errorf("hasRunbook = %+v, want it pending with its check and when kept", c)
+	}
+
+	for _, value := range []string{"skipped", "passed", "true", `""`, "Pending"} {
+		t.Run(value, func(t *testing.T) {
+			_, issues := Parse(strings.Replace(pendingYAML, "status: pending", "status: "+value, 1))
+			if len(issues) != 1 || issues[0].Path != "spec.tiers[0].criteria.hasRunbook.status" || issues[0].Line == 0 ||
+				issues[0].Message != "status must be pending, or left out so the check runs" {
+				t.Fatalf("issues = %+v", issues)
+			}
+		})
+	}
+}
+
+// TestPendingChecksAreNotChecked checks a pending check can read what its
+// blueprint doesn't have yet, which is why it waits, while one that runs
+// can't.
+func TestPendingChecksAreNotChecked(t *testing.T) {
+	spec := mustParse(t, pendingYAML)
+	var paths []string
+	for _, c := range spec.conditions() {
+		paths = append(paths, c.path)
+	}
+	if want := []string{"spec.tiers[0].criteria.hasOwner.check"}; !slices.Equal(paths, want) {
+		t.Errorf("conditions = %v, want %v", paths, want)
+	}
+}
+
+// TestPendingCriteriaAreReported checks the evaluation never reads a
+// pending criterion's check or when, and counts it as pending.
+func TestPendingCriteriaAreReported(t *testing.T) {
+	graded, issues := blueprint.Parse("kind: Blueprint\nmetadata: {identifier: service, title: Service}\n" +
+		"spec:\n  properties:\n    owner: {type: string}\n")
+	if blueprint.HasErrors(issues) {
+		t.Fatal(issues)
+	}
+	plan, err := compileEvaluation(map[string]blueprint.Spec{"service": graded}, mustParse(t, pendingYAML), "sc", 1)
+	if err != nil {
+		t.Fatalf("a pending check on a property the blueprint lacks failed the plan: %v", err)
+	}
+	for _, unwanted := range []string{"runbook", "critical"} {
+		for _, arg := range plan.batchArgs {
+			if s, ok := arg.(string); ok && strings.Contains(s, unwanted) {
+				t.Errorf("the plan reads %q from the pending criterion", unwanted)
+			}
+		}
+	}
+	if !strings.Contains(plan.batch, "'pending'") || !strings.Contains(plan.batch, "AS pending") {
+		t.Errorf("the plan doesn't give pending criteria their status and count: %s", plan.batch)
+	}
+}
+
+func TestParsePendingStatusNotText(t *testing.T) {
+	_, issues := Parse(strings.Replace(pendingYAML, "status: pending", "status: [pending]", 1))
+	if len(issues) != 1 || issues[0].Path != "spec.tiers[0].criteria.hasRunbook.status" {
+		t.Fatalf("issues = %+v, want one", issues)
 	}
 }

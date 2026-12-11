@@ -45,6 +45,7 @@ spec:
 - Check identifiers are unique across all tiers.
 - `check` is a filter: entities it matches pass. [Dashboards](dashboards.md#filters) lists the operators.
 - `when` limits a check to the entities it matches; the rest skip it.
+- `status: pending` marks a check that waits for data, such as a property a later feature adds. It isn't run, and it counts for no tier and against none. The entity's page shows it as Waiting for Data. Remove the line when the data is there. `pending` is the only value.
 - `fix` shows beside a failing check on the entity's page.
 - Logic a filter can't express goes in a computed property on the blueprint, which a check then reads.
 
@@ -107,7 +108,7 @@ criteria:
 ## Reading Results
 
 - `_scorecards.<scorecard>` on the blueprint reads an entity's tier.
-- After a dot: `score` (percent of applicable checks passed), `passed`, `failed`, `skipped`, `failing`, or `checks.<id>` (`passed`, `failed` or `skipped`).
+- After a dot: `score` (percent of applicable checks passed), `passed`, `failed`, `skipped`, `pending`, `failing`, or `checks.<id>` (`passed`, `failed`, `skipped` or `pending`).
 - A property with `type: scorecard` names the result and adds it as a catalog column:
 
   ```yaml

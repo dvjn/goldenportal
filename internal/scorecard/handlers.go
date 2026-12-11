@@ -140,7 +140,7 @@ type ResultsRequest struct {
 
 // ResultSorts are the fields results sort by. Tiers sort up the scorecard's
 // tiers, from none to the highest, not by name.
-var ResultSorts = []string{"tier", "score", "passed", "failed", "skipped"}
+var ResultSorts = []string{"tier", "score", "passed", "failed", "skipped", "pending"}
 
 func listResults(ctx *gofr.Context) (any, error) {
 	req := ResultsRequest{Search: ctx.Param("q"), Filter: ctx.Param("filter"), Sort: ctx.Param("sort"), Cursor: ctx.Param("cursor")}

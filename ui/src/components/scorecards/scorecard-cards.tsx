@@ -91,7 +91,7 @@ export function CriteriaCard({
             <ul className="grid">
               {tier.criteria.map((criterion) => {
                 const c = counts.get(criterion.identifier);
-                const total = c ? c.passed + c.failed + c.skipped : 0;
+                const total = c ? c.passed + c.failed + c.skipped + c.pending : 0;
                 return (
                   <li
                     key={criterion.identifier}
@@ -152,12 +152,13 @@ export function CriteriaCard({
   );
 }
 
-const countedStatuses: Status[] = ["passed", "failed", "skipped"];
+const countedStatuses: Status[] = ["passed", "failed", "skipped", "pending"];
 
 const barColors: Record<Status, string> = {
   passed: "bg-emerald-500",
   failed: "bg-destructive",
   skipped: "bg-muted-foreground/40",
+  pending: "bg-amber-500/60",
 };
 
 // StatusCounts says how many entities have each status on a criterion.

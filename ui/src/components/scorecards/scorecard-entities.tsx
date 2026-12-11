@@ -16,7 +16,7 @@ import { formatCount, formatPercent } from "@/lib/format";
 
 const column = dataTableColumns<EntityResult>();
 
-const count = (title: string, id: "passed" | "failed" | "skipped") =>
+const count = (title: string, id: "passed" | "failed" | "skipped" | "pending") =>
   column.accessor(id, {
     sortDescFirst: true,
     header: ({ column }) => <DataTableColumnHeader column={column} title={title} />,
@@ -75,6 +75,7 @@ export function ScorecardEntities({
     count("Passed", "passed"),
     count("Failed", "failed"),
     count("Skipped", "skipped"),
+    count("Waiting for Data", "pending"),
     column.display({
       id: "failing",
       header: () => "Failing",
