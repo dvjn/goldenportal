@@ -478,6 +478,9 @@ func (s Store) refreshAll(ctx context.Context, schema Schema) (read, written int
 	}
 	for after := ""; ; {
 		n, w, last, err := s.refreshBatch(ctx, plan, after, RefreshBatchSize)
+		if isDeadlock(err) {
+			n, w, last, err = s.refreshBatch(ctx, plan, after, RefreshBatchSize)
+		}
 		read, written = read+n, written+w
 		if err != nil || n < RefreshBatchSize {
 			return read, written, err

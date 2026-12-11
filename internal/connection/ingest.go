@@ -220,6 +220,8 @@ func receive(ctx *gofr.Context) (*Run, error) {
 	}
 
 	run := &Run{StartedAt: started, Trigger: TriggerPush, Mode: mode, Errors: []RunError{}}
+	// What a push wrote before it failed stays written, as a pull sync's does.
+	defer func() { entity.Changed(context.WithoutCancel(ctx), ctx.SQL, run.changedBlueprints()...) }()
 	entries := m.Map(ctx, items)
 	for start := 0; start < len(entries); start += writeBatch {
 		if err := writeBatched(ctx, ctx.SQL, w.id, entries[start:min(start+writeBatch, len(entries))], run); err != nil {
@@ -227,7 +229,7 @@ func receive(ctx *gofr.Context) (*Run, error) {
 		}
 	}
 	if mode == ModeComplete {
-		if run.Deleted, err = reconcile(ctx, ctx.SQL, w.id, w.spec, resources, Report{}, sightingsOf(entries), started); err != nil {
+		if run.Deleted, err = reconcile(ctx, ctx.SQL, w.id, w.spec, resources, Report{}, sightingsOf(entries), started, run); err != nil {
 			return nil, err
 		}
 	}
@@ -271,6 +273,7 @@ func deleteEntity(ctx *gofr.Context) (any, error) {
 		return nil, err
 	}
 
+	entity.Changed(ctx, ctx.SQL, ctx.PathParam("blueprint"))
 	run := &Run{StartedAt: started, Trigger: TriggerPush, Mode: ModeIncremental, Received: 1, Deleted: 1, Errors: []RunError{}}
 
 	return nil, NewStore(ctx.SQL).RecordRun(ctx, w.id, w.tokenID, run)
@@ -296,6 +299,7 @@ func writeBatched(ctx context.Context, db TxDB, connectionID string, entries []E
 		before.Errors = slices.Clone(run.Errors)
 		before.cutTitleEntities = maps.Clone(run.cutTitleEntities)
 		before.firstCutTitleNames = slices.Clone(run.firstCutTitleNames)
+		before.changedIn = maps.Clone(run.changedIn)
 		err := writeInTx(ctx, db, connectionID, entries, run)
 		if !isDeadlock(err) {
 			return err
@@ -476,6 +480,7 @@ func writeEntries(ctx context.Context, db configdoc.DB, connectionID string, ent
 				return err
 			default:
 				run.Deleted++
+				run.changed(o.entry.Blueprint)
 			}
 		default:
 			writes, writeOf = append(writes, o.write), append(writeOf, o)
@@ -497,6 +502,7 @@ func writeEntries(ctx context.Context, db configdoc.DB, connectionID string, ent
 			} else {
 				run.Updated++
 			}
+			run.changed(o.entry.Blueprint)
 			if o.titleCut {
 				run.cutTitle(o.entry.Blueprint, o.key.Identifier)
 			}

@@ -207,7 +207,8 @@ func (f *rollupFixture) put(identifier, id, title string, properties map[string]
 		f.t.Fatalf("%s %s: %v", identifier, id, problems)
 	}
 	computed, _ := spec.Compute(f.t.Context(), clean)
-	if _, err := f.store.WriteAll(f.t.Context(), f.connection, []Write{{BlueprintID: spec.ID, Entity: clean, Computed: computed}}); err != nil {
+	w := Write{BlueprintID: spec.ID, Entity: clean, Computed: computed, OccurredAt: spec.RetainedAt(clean)}
+	if _, err := f.store.WriteAll(f.t.Context(), f.connection, []Write{w}); err != nil {
 		f.t.Fatal(err)
 	}
 }

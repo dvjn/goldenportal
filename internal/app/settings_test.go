@@ -72,7 +72,7 @@ func TestDescribeConfigScorecardSchedule(t *testing.T) {
 }
 
 func TestScheduleSetting(t *testing.T) {
-	for _, env := range []string{scorecard.EvaluationScheduleEnv, entity.RetentionScheduleEnv, index.ScheduleEnv} {
+	for _, env := range []string{scorecard.EvaluationScheduleEnv, entity.RetentionScheduleEnv, index.ScheduleEnv, entity.RefreshScheduleEnv} {
 		got, err := scheduleSetting(config.NewMockConfig(nil), env, "0 * * * *")
 		if err != nil || got != "0 * * * *" {
 			t.Errorf("%s unset = %q, %v; want the default", env, got, err)

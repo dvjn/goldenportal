@@ -154,6 +154,9 @@ func runEvaluation(ctx context.Context, db Database, name string, take lockTaker
 	}()
 
 	counts, err = evaluatePublished(ctx, db, name, take)
+	if err == nil && counts.written+counts.removed > 0 {
+		entity.ScorecardChanged(ctx, db, name)
+	}
 
 	return counts.scored, err
 }

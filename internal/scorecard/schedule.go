@@ -53,10 +53,14 @@ func evaluateAtStart(ctx *gofr.Context) error {
 // EvaluateScoring evaluates, after the request, the scorecards that score
 // a blueprint just published, as its properties feed their checks.
 func EvaluateScoring(ctx *gofr.Context, blueprint string) {
-	db, ok := database(ctx)
-	if !ok {
-		return
+	if db, ok := database(ctx); ok {
+		EvaluateGrading(ctx, db, blueprint)
 	}
+}
+
+// EvaluateGrading evaluates, in turn, the scorecards that grade a
+// blueprint whose rollups just changed, as their checks may read them.
+func EvaluateGrading(ctx context.Context, db Database, blueprint string) {
 	specs, err := Published(ctx, db)
 	if err != nil {
 		telemetry.Error(ctx, "list scorecards to evaluate", err)
