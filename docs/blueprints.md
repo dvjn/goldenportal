@@ -68,6 +68,7 @@ properties:
 - Computed properties are worked out as entities are written, before rollups, so one that reads a rollup reads it empty for now; publishing warns of it.
 - Rollups refresh after each sync, push or action that changes what they read, after retention deletes it, and every hour (the `ROLLUP_REFRESH_SCHEDULE` setting). A change whose refresh is lost, as in a restart, shows within the hour.
 - A new rollup fills in shortly after you publish it; checks on it may read empty until then.
+- A query that relates entities to `$entity` through a relation, such as `{property: project, op: eq, value: $entity}` with or without other conditions, is the fastest to refresh. Queries through a hop (`project.owner`), comparisons with `$entity.<property>` and shares of scorecard tiers are worked out entity by entity, so they take longer on large blueprints.
 - `within` keeps recent entities, such as `{property: finishedAt, op: within, value: 30d}`; the hourly refresh moves the window on. To check how recent something is, store the date with `max` and compare it in the check.
 - A rollup can't compare with `$me`, `$input` or `$today`, nor with another rollup through `$entity`. Rollups can read other blueprints' rollups and scorecard tiers, but not in a loop.
 
