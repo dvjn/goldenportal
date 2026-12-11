@@ -222,14 +222,14 @@ var (
 	QueryFields  = []string{"blueprint", "filter"}
 	WidgetFields = []string{"type", "title", "description", "width"}
 	// ValueFields and ColumnFields take jq only to say what replaced it.
-	ValueFields = slices.Concat([]string{"query", "unit"}, summaryOps, []string{"jq"})
+	ValueFields = slices.Concat([]string{"query", "unit"}, SummaryOps, []string{"jq"})
 	// RowLinkFields leave out what needs a query, since rows have none.
 	RowLinkFields = []string{"url", "path"}
 	LinkFields    = slices.Concat(RowLinkFields, []string{"query", "filter", "group"})
 	ColumnFields  = []string{"title", "path", "format", "filter", "unit", "jq"}
 	// MeasureFields are a bar's or a trend's measure's; a matrix's measures
 	// also take a title.
-	MeasureFields       = slices.Concat([]string{"filter", "unit"}, summaryOps)
+	MeasureFields       = slices.Concat([]string{"filter", "unit"}, SummaryOps)
 	MatrixMeasureFields = slices.Concat([]string{"title"}, MeasureFields)
 )
 
@@ -323,7 +323,7 @@ func ParseQueries(r *configdoc.Reader, node *yaml.Node, path string, scope Scope
 		if !namePattern.MatchString(name) {
 			r.Errorf(key, queryPath, "%q must start with a letter and use only letters, digits, - and _", name)
 		}
-		q := readQuery(r, key, value, queryPath, scope)
+		q := ReadQuery(r, key, value, queryPath, scope)
 		q.Name, q.Path, q.Line = name, queryPath, key.Line
 		queries = append(queries, q)
 	})
@@ -331,9 +331,9 @@ func ParseQueries(r *configdoc.Reader, node *yaml.Node, path string, scope Scope
 	return queries
 }
 
-// readQuery reads a query written as blueprint and filter. On a
+// ReadQuery reads a query written as blueprint and filter. On a
 // blueprint's pages the blueprint defaults to the page's.
-func readQuery(r *configdoc.Reader, key, node *yaml.Node, path string, scope Scope) Query {
+func ReadQuery(r *configdoc.Reader, key, node *yaml.Node, path string, scope Scope) Query {
 	q := Query{Blueprint: scope.Blueprint}
 	fields, ok := r.Fields(node, path, QueryFields...)
 	if !ok {
@@ -556,9 +556,9 @@ func identifiers(r *configdoc.Reader, n *yaml.Node, path, whose string) []string
 	return names
 }
 
-// summaryOps are the ways a summary can sum up its entities besides
+// SummaryOps are the ways a summary can sum up its entities besides
 // counting them, of which it takes at most one.
-var summaryOps = slices.Concat(PathOps, []string{OpShare})
+var SummaryOps = slices.Concat(PathOps, []string{OpShare})
 
 // Sort keys for a bar's or a matrix's groups, besides a matrix measure's
 // title: how many entities each has, its value in the order its property
@@ -616,17 +616,17 @@ func parseValue(r *configdoc.Reader, key, node *yaml.Node, path string, scope Sc
 		r.Errorf(n, path+".jq", "%s", valueJQ)
 		return v
 	}
-	if !oneOp(r, fields, path, "a value", summaryOps) {
+	if !OneOp(r, fields, path, "a value", SummaryOps) {
 		return v
 	}
-	v.Summary = parseSummary(r, fields, path, scope)
+	v.Summary = ParseSummary(r, fields, path, scope)
 
 	return v
 }
 
-// oneOp reports whether a value or a measure takes at most one of ops, and
+// OneOp reports whether a value or a measure takes at most one of ops, and
 // says which it has too many of when it doesn't.
-func oneOp(r *configdoc.Reader, fields map[string]*yaml.Node, path, what string, ops []string) bool {
+func OneOp(r *configdoc.Reader, fields map[string]*yaml.Node, path, what string, ops []string) bool {
 	var set []string
 	for _, op := range ops {
 		if fields[op] != nil {
@@ -641,15 +641,15 @@ func oneOp(r *configdoc.Reader, fields map[string]*yaml.Node, path, what string,
 	return true
 }
 
-// parseSummary reads a summary's op and unit from a value's or a measure's
+// ParseSummary reads a summary's op and unit from a value's or a measure's
 // fields.
-func parseSummary(r *configdoc.Reader, fields map[string]*yaml.Node, path string, scope Scope) Summary {
+func ParseSummary(r *configdoc.Reader, fields map[string]*yaml.Node, path string, scope Scope) Summary {
 	s := Summary{Unit: r.Text(fields["unit"], path+".unit")}
 	paths := s.paths()
 	for _, op := range PathOps {
 		if n := fields[op]; n != nil {
 			*paths[op] = r.Text(n, path+"."+op)
-			if !validPath(*paths[op]) {
+			if !ValidPath(*paths[op]) {
 				r.Errorf(n, path+"."+op, "%s takes the path of %s", op, fieldOf(op))
 			}
 		}
@@ -675,8 +675,8 @@ func parseMeasure(r *configdoc.Reader, node *yaml.Node, path string, allowed []s
 	if n := fields["filter"]; n != nil {
 		m.Filter = parseFilter(r, n, path+".filter", scope)
 	}
-	if oneOp(r, fields, path, "a measure", summaryOps) {
-		m.Summary = parseSummary(r, fields, path, scope)
+	if OneOp(r, fields, path, "a measure", SummaryOps) {
+		m.Summary = ParseSummary(r, fields, path, scope)
 	}
 
 	return m
@@ -696,9 +696,9 @@ func fieldOf(op string) string {
 
 var pathPattern = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]*|_scorecards)(\.([a-zA-Z][a-zA-Z0-9_-]*|_scorecards))*$`)
 
-// validPath reports whether text is written as a field's path. Whether the
+// ValidPath reports whether text is written as a field's path. Whether the
 // blueprint has the field is checked against it later.
-func validPath(text string) bool { return pathPattern.MatchString(text) }
+func ValidPath(text string) bool { return pathPattern.MatchString(text) }
 
 // parseLink reads a link: a query, which opens the catalog with its
 // entities, or a url or path template. Only bars, donuts, splits and trends
@@ -855,7 +855,7 @@ func parseMeasures(r *configdoc.Reader, key, node *yaml.Node, path string, scope
 
 // checkPath reports text that isn't written as a field's path.
 func checkPath(r *configdoc.Reader, node *yaml.Node, path, text string) {
-	if !validPath(text) {
+	if !ValidPath(text) {
 		r.Errorf(node, path, "%q isn't a field's path, such as tier or service.owner.title", text)
 	}
 }

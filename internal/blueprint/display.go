@@ -53,8 +53,8 @@ func (p *parser) display(node *yaml.Node, path string, prop Property) *Display {
 	if n := fields["as"]; n != nil {
 		d.As = p.Text(n, path+".as")
 		allowed, known := displays[prop.Type]
-		// A lookup without a type takes its target's, which isn't known here.
-		if !known && prop.Lookup != "" {
+		// A lookup or rollup without a type takes its target's, which isn't known here.
+		if !known && (prop.Lookup != "" || prop.Rollup != nil) {
 			allowed = slices.Concat(displays["string"], displays["number"], displays["boolean"], displays["array"])
 		}
 		if !slices.Contains(allowed, d.As) {
@@ -63,7 +63,7 @@ func (p *parser) display(node *yaml.Node, path string, prop Property) *Display {
 	}
 	if n := fields["unit"]; n != nil {
 		d.Unit = p.Text(n, path+".unit")
-		if prop.Type != "number" && prop.Type != "integer" && prop.Lookup == "" {
+		if prop.Type != "number" && prop.Type != "integer" && prop.Lookup == "" && (prop.Rollup == nil || prop.Type != "") {
 			p.Errorf(n, path+".unit", "only numbers have a unit")
 		}
 	}

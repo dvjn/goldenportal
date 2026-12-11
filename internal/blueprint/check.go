@@ -104,6 +104,13 @@ func (s Spec) hasValue(id string) bool {
 	return ok && prop.Lookup == "" && !prop.IsRelation() && !prop.IsScorecard()
 }
 
+// RollsUp reports whether any rollup of s reads identifier's entities.
+func (s Spec) RollsUp(identifier string) bool {
+	return slices.ContainsFunc(s.Properties, func(prop Property) bool {
+		return prop.Rollup != nil && prop.Rollup.Query.Blueprint == identifier
+	})
+}
+
 // RelatesTo reports whether any relation of s targets identifier.
 func (s Spec) RelatesTo(identifier string) bool {
 	return slices.ContainsFunc(s.Properties, func(prop Property) bool { return prop.Relation == identifier })

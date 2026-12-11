@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/dvjn/goldenportal/internal/filter"
 )
 
 var entityName = regexp.MustCompile(`^\$entity\.[a-zA-Z][a-zA-Z0-9_]{0,62}$`)
@@ -67,6 +69,19 @@ func TextValues(data map[string][]any) Values {
 	return values
 }
 
+// FilterEntityRefs lists the fields of $entity a filter compares with, by
+// the name after $entity.
+func FilterEntityRefs(f *filter.Filter) []string {
+	var refs []string
+	eachText(f, func(text string) {
+		if name, ok := strings.CutPrefix(text, ValueEntity+"."); ok {
+			refs = append(refs, name)
+		}
+	})
+
+	return refs
+}
+
 func EntityRefs(w Widget) []string {
 	var refs []string
 	add := func(name string) {
@@ -75,7 +90,7 @@ func EntityRefs(w Widget) []string {
 		}
 	}
 	for _, f := range w.Filters() {
-		eachText(f, add)
+		refs = append(refs, FilterEntityRefs(f)...)
 	}
 	for _, text := range []string{w.Title, w.Description, w.Text} {
 		for _, match := range tokenPattern.FindAllStringSubmatch(text, -1) {

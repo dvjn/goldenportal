@@ -280,7 +280,7 @@ func TestParseReportsProblemsWithLines(t *testing.T) {
 		{"bad target", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      relation: Team", "spec.properties.a.relation", "relation must name a blueprint", 6},
 		{"long lookup", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    m:\n      lookup: a.b.c.d.e", "spec.properties.m.lookup", "1 to 3 relations", 6},
 		{"bad jq", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      type: string\n      compute: .a |", "spec.properties.c.compute", "not valid jq", 7},
-		{"lookup and compute", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      lookup: a.b\n      compute: .a", "spec.properties.c", "not both", 7},
+		{"lookup and compute", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      lookup: a.b\n      compute: .a", "spec.properties.c", "only one of them", 7},
 		{"constraint on derived", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      type: string\n      compute: .a\n      required: true", "spec.properties.c.required", "only applies to stored", 8},
 		{"display as", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      type: boolean\n      display: {as: progress}", "spec.properties.a.display.as", "boolean properties show as badge, check", 7},
 		{"display unit", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      type: string\n      display: {unit: ms}", "spec.properties.a.display.unit", "only numbers have a unit", 7},
