@@ -1010,7 +1010,7 @@ func TestGitLabReceiveBurst(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		_, _ = w.Write([]byte(`[{"id": 120, "name": "build", "pipeline": {"id": 12, "created_at": "` + gitlabT2 + `"}}]`))
 	}
-	const events = 4 * apiConcurrency
+	events := 4 * apiConcurrency
 	for range events {
 		f.answer("/projects/1/pipelines/12/jobs", slow)
 	}
@@ -1025,7 +1025,7 @@ func TestGitLabReceiveBurst(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if received.Load() != events || f.mostInFlight > apiConcurrency {
+	if int(received.Load()) != events || f.mostInFlight > apiConcurrency {
 		t.Errorf("received %d of %d, with up to %d requests at once, want at most %d", received.Load(), events, f.mostInFlight, apiConcurrency)
 	}
 }

@@ -3,9 +3,11 @@
 package connection
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,7 +224,21 @@ func TestManyItemsWriteOneEntity(t *testing.T) {
 func TestSyncStopsAtItsDeadline(t *testing.T) {
 	f, ids := newJobsFixture(t)
 	first := f.sync()
+	// Projects are read one at a time, and time runs out on project 2's
+	// first pipelines request, so project 1 is read in full however slow
+	// the machine.
+	concurrency := apiConcurrency
+	apiConcurrency = 1
+	t.Cleanup(func() { apiConcurrency = concurrency })
+	deadline := &cutOff{done: make(chan struct{})}
+	timeout := withPullTimeout
+	withPullTimeout = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		deadline.Context = ctx
+		return deadline, deadline.cut
+	}
+	t.Cleanup(func() { withPullTimeout = timeout })
 	f.gitlab.answer("/projects/2/pipelines", func(w http.ResponseWriter) {
+		deadline.cut()
 		time.Sleep(time.Second)
 		gitlabServerError(w)
 	})
@@ -254,3 +270,23 @@ func TestSyncStopsAtItsDeadline(t *testing.T) {
 		t.Errorf("job attempts = %d, want those read kept", f.count(ids["job-attempt"]))
 	}
 }
+
+// cutOff is a sync's time to read running out when a test says.
+type cutOff struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *cutOff) Done() <-chan struct{} { return c.done }
+
+func (c *cutOff) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *cutOff) cut() { c.once.Do(func() { close(c.done) }) }
