@@ -140,6 +140,8 @@ type reader struct {
 	strict  bool
 	// typing is how many rollups deep it's looking for a rollup's type.
 	typing int
+	// reads, if set, collects what the paths it reads read.
+	reads refs
 }
 
 func (r reader) spec(identifier string) (blueprint.Spec, bool) {
@@ -158,6 +160,9 @@ func fieldFor(s Schema, strict bool, path string) (field, error) {
 // comes back one per row; a many-relation can't be read through that way.
 func (r reader) read(spec blueprint.Spec, alias, path string, hops int) (field, error) {
 	name, rest, nested := strings.Cut(path, ".")
+	if name != ResultsPath {
+		r.reads.add(Ref{Blueprint: spec.Identifier, Property: name})
+	}
 	if !nested && slices.Contains(blueprint.BuiltIns, name) {
 		return builtInField(spec, alias, name), nil
 	}
@@ -320,6 +325,7 @@ func (r reader) results(spec blueprint.Spec, alias, path, rest string, hops int)
 // scorecard. Strict, a published scorecard must grade spec and have the
 // check rest names; one not yet published has nothing to compare.
 func (r reader) scorecard(spec blueprint.Spec, alias, scorecard, name string, prop *blueprint.Property, rest string) (field, error) {
+	r.reads.add(Ref{Scorecard: scorecard})
 	ladder, published := r.ladders[scorecard]
 	if r.strict && published {
 		switch {

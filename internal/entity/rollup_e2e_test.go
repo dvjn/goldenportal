@@ -14,6 +14,7 @@ import (
 	gofrSQL "gofr.dev/pkg/gofr/datasource/sql"
 
 	"github.com/dvjn/goldenportal/internal/blueprint"
+	"github.com/dvjn/goldenportal/internal/configdoc"
 	"github.com/dvjn/goldenportal/internal/pgtest"
 )
 
@@ -456,5 +457,43 @@ func TestCheckRollup(t *testing.T) {
 		if err := CheckRollup(s, prop); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v, want an error saying %q", test.name, err, test.want)
 		}
+	}
+}
+
+// TestCheckRollupsWhenPublishing checks a blueprint another rolls up can't
+// be deleted, blueprints rolling each other up one way publish, a rollup of a blueprint not yet published warns, and a
+// rollup reading itself through another blueprint's is refused, naming
+// the loop.
+func TestCheckRollupsWhenPublishing(t *testing.T) {
+	f := newRollupFixture(t)
+	if err := blueprint.Kind.Deletable(t.Context(), f.db, "tag"); err == nil || !strings.Contains(err.Error(), "remove the rollups of its entities from repository first") {
+		t.Errorf("deleting tag, which repository rolls up: %v", err)
+	}
+	for _, identifier := range []string{"repository", "team"} {
+		issues, err := CheckRollups(t.Context(), f.db, f.schema(identifier).Blueprint)
+		if err != nil || len(issues) > 0 {
+			t.Errorf("%s: %+v (%v), want none", identifier, issues, err)
+		}
+	}
+	draft := func(property string) blueprint.Spec {
+		spec, issues := blueprint.Parse(strings.Replace(rollupRepositoryYAML, "    versionCount:", property+"\n    versionCount:", 1))
+		if blueprint.HasErrors(issues) {
+			t.Fatalf("%+v", issues)
+		}
+		return spec
+	}
+	issues, err := CheckRollups(t.Context(), f.db, draft("    pipelines: {rollup: {query: {blueprint: pipeline}}}"))
+	if err != nil || len(issues) != 1 || issues[0].Severity != configdoc.SeverityWarning || !strings.Contains(issues[0].Message, `no blueprint "pipeline" is published yet`) {
+		t.Errorf("unpublished: %+v (%v)", issues, err)
+	}
+
+	team := strings.Replace(rollupTeamYAML, "  properties:\n", "  properties:\n    mostVersions: {rollup: {query: {blueprint: repository, filter: {property: owner, op: eq, value: $entity}}, max: teamBusy}}\n", 1)
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE config_versions v SET source = $1 FROM config_documents d WHERE d.id = v.document_id AND d.identifier = 'team'`, team); err != nil {
+		t.Fatal(err)
+	}
+	issues, err = CheckRollups(t.Context(), f.db, draft("    teamBusy: {rollup: {query: {blueprint: team, filter: {property: mostVersions, op: gt, value: 0}}}}"))
+	want := "rollups can't read each other in a loop, and this one reads itself: repository.teamBusy reads team.mostVersions reads repository.teamBusy"
+	if err != nil || len(issues) != 1 || issues[0].Message != want || issues[0].Path != "spec.properties.teamBusy.rollup" {
+		t.Errorf("loop: %+v (%v), want %q", issues, err, want)
 	}
 }

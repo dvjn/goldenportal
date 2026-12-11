@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -139,7 +141,7 @@ func (c *compiler) rollup(s Schema, prop blueprint.Property) (_ rolledUp, err er
 	}
 	rc := &compiler{
 		spec: target, specs: s.Blueprints, ladders: s.Ladders, strict: c.strict, args: c.args,
-		outer: &outerScope{spec: s.Blueprint, alias: parentAlias},
+		outer: &outerScope{spec: s.Blueprint, alias: parentAlias}, reads: c.reads,
 	}
 	// A rollup that doesn't compile adds no arguments, so the rest of the
 	// statement still numbers its own right.
@@ -482,4 +484,54 @@ func (s Store) refreshAll(ctx context.Context, schema Schema) (read, written int
 		}
 		after = last
 	}
+}
+
+// Ref is what a statement reads: a field of a blueprint's entities, the
+// entities themselves when Property is empty, or a scorecard's results.
+type Ref struct {
+	Blueprint, Property string
+	Scorecard           string
+}
+
+// refs collects Refs; a nil one collects nothing.
+type refs map[Ref]bool
+
+func (r refs) add(ref Ref) {
+	if r != nil {
+		r[ref] = true
+	}
+}
+
+// RollupReads lists what a rollup on s's blueprint reads: the entities it
+// queries, the fields its query, op and by read, through relations and
+// lookups, the fields of the entity it's for, and the scorecards whose
+// results any of them read.
+func RollupReads(s Schema, prop blueprint.Property) []Ref {
+	c := s.compiler(false)
+	c.reads = refs{{Blueprint: prop.Rollup.Query.Blueprint}: true}
+	// What it read up to an error is all it reads until it compiles.
+	_, _ = c.rollup(s, prop)
+
+	return sortedRefs(c.reads)
+}
+
+// conditionReads lists what a scorecard's conditions read, as RollupReads
+// does: the entities it grades, and the fields its filters read.
+func conditionReads(s Schema, conditions []Filter) []Ref {
+	c := s.compiler(false)
+	c.reads = refs{{Blueprint: s.Blueprint.Identifier}: true}
+	for _, f := range conditions {
+		_, _ = c.compile(f, 1)
+	}
+
+	return sortedRefs(c.reads)
+}
+
+func sortedRefs(r refs) []Ref {
+	out := slices.Collect(maps.Keys(r))
+	slices.SortFunc(out, func(a, b Ref) int {
+		return strings.Compare(a.Scorecard+"\x00"+a.Blueprint+"\x00"+a.Property, b.Scorecard+"\x00"+b.Blueprint+"\x00"+b.Property)
+	})
+
+	return out
 }

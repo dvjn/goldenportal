@@ -105,7 +105,7 @@ func New() *gofr.App {
 	// Indexes follow what blueprints, dashboards, scorecards and actions
 	// sort and filter by.
 	reindex := index.Register(api, indexes, mustSchedule(app, index.ScheduleEnv, index.DefaultSchedule))
-	blueprint.Register(api, []blueprint.Checker{dashboard.CheckPages, connection.CheckSources, scorecard.CheckGraders},
+	blueprint.Register(api, []blueprint.Checker{dashboard.CheckPages, connection.CheckSources, scorecard.CheckGraders, entity.CheckRollups},
 		func(ctx *gofr.Context, identifier string) {
 			scorecard.EvaluateScoring(ctx, identifier)
 			reindex(ctx)

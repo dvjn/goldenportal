@@ -87,3 +87,60 @@ spec:
 		t.Errorf("latestShips reads %+v (%v), want the derived column, typed by what it takes", field, err)
 	}
 }
+
+// TestRollupLoops checks a rollup reading itself through other rollups, or
+// through a scorecard whose checks read it, is a loop, and rollups reading
+// each other one way aren't.
+func TestRollupLoops(t *testing.T) {
+	team := mustBlueprint(t, `kind: Blueprint
+metadata: {identifier: team, title: Team}
+spec:
+  properties:
+    busiest: {rollup: {query: {blueprint: repository, filter: {property: owner, op: eq, value: $entity}}, max: releases}}
+    gold: {rollup: {query: {blueprint: repository, filter: {property: owner, op: eq, value: $entity}}, share: {property: readiness, op: eq, value: gold}}}
+`)
+	repository := mustBlueprint(t, `kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    owner: {relation: team}
+    readiness: {scorecard: health}
+    releases: {rollup: {query: {blueprint: release, filter: {property: project, op: eq, value: $entity}}}}
+    teamGold: {rollup: {query: {blueprint: team, filter: {property: gold, op: gt, value: 50}}}}
+`)
+	release := mustBlueprint(t, `kind: Blueprint
+metadata: {identifier: release, title: Release}
+spec:
+  properties:
+    project: {relation: repository}
+`)
+	specs := map[string]blueprint.Spec{"team": team, "repository": repository, "release": release}
+	health := blueprint.Ladder{Blueprint: "repository", Tiers: []blueprint.Rung{{Name: "gold"}}}
+	ladders := map[string]blueprint.Ladder{"health": health}
+
+	for _, start := range []readNode{{blueprint: "team", property: "busiest"}, {blueprint: "repository", property: "releases"}} {
+		if loop := rollupLoop(specs, ladders, start); loop != "" {
+			t.Errorf("%s: loop %s, want none", start, loop)
+		}
+	}
+	health.Conditions = []Filter{{Property: "teamGold", Op: OpGt, Value: 0.0}}
+	ladders["health"] = health
+	want := "team.gold reads scorecard health reads repository.teamGold reads team.gold"
+	if loop := rollupLoop(specs, ladders, readNode{blueprint: "team", property: "gold"}); loop != want {
+		t.Errorf("loop = %q, want %q", loop, want)
+	}
+	if loop := ScorecardLoop(specs, ladders, "health"); !strings.HasPrefix(loop, "scorecard health reads") {
+		t.Errorf("scorecard loop = %q", loop)
+	}
+	self := mustBlueprint(t, `kind: Blueprint
+metadata: {identifier: release, title: Release}
+spec:
+  properties:
+    project: {relation: repository}
+    big: {rollup: {query: {blueprint: release, filter: {property: big, op: gt, value: 1}}}}
+`)
+	specs["release"] = self
+	if loop := rollupLoop(specs, ladders, readNode{blueprint: "release", property: "big"}); loop != "release.big reads release.big" {
+		t.Errorf("self loop = %q", loop)
+	}
+}

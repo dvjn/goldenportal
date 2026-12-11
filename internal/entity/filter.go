@@ -81,6 +81,8 @@ type compiler struct {
 	// outer is the entity a rollup is for, whose fields Outer values read,
 	// or nil outside a rollup.
 	outer *outerScope
+	// reads, if set, collects what the statement reads.
+	reads refs
 }
 
 // outerScope is the entity a rollup's query is for: one of spec's, aliased
@@ -95,7 +97,7 @@ func (c *compiler) field(path string) (field, error) {
 }
 
 func (c *compiler) reader() reader {
-	return reader{specs: c.specs, ladders: c.ladders, strict: c.strict}
+	return reader{specs: c.specs, ladders: c.ladders, strict: c.strict, reads: c.reads}
 }
 
 // joined reads a result field of e from its scorecard's result joined
@@ -469,8 +471,9 @@ func (c *compiler) follow(f Filter, name, rest string) (string, error) {
 	// compiles as it would on target's own entities.
 	inner := &compiler{
 		spec: target, specs: c.specs, ladders: c.ladders, strict: c.strict, args: c.args, conditions: c.conditions, hops: c.hops + 1,
-		outer: c.outer,
+		outer: c.outer, reads: c.reads,
 	}
+	c.reads.add(Ref{Blueprint: c.spec.Identifier, Property: name})
 	f.Property = rest
 	sql, err := inner.condition(f)
 	c.args, c.conditions = inner.args, inner.conditions

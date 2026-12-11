@@ -631,3 +631,30 @@ func TestDiffSources(t *testing.T) {
 		})
 	}
 }
+
+// TestLadderConditionsLeaveOutPendingChecks checks the conditions a
+// scorecard's results follow from leave out checks waiting for data,
+// which aren't run.
+func TestLadderConditionsLeaveOutPendingChecks(t *testing.T) {
+	r := &configdoc.Reader{}
+	doc := configdoc.ReadDocument(r, `kind: Scorecard
+metadata: {identifier: health, title: Health}
+spec:
+  blueprint: repository
+  filter: {property: archived, op: ne, value: true}
+  tiers:
+    - name: bronze
+      criteria:
+        owned: {check: {property: owner, op: exists}, when: {property: active, op: eq, value: true}}
+        released: {pending: true, check: {property: latestReleaseAt, op: exists}}
+        deployed: {pending: True, check: {property: lastDeployAt, op: exists}}
+`, "Scorecard")
+	got := conditions(doc.Spec, configdoc.Field(doc.Spec, "tiers"))
+	var properties []string
+	for _, f := range got {
+		properties = append(properties, f.Property)
+	}
+	if !slices.Equal(properties, []string{"archived", "owner", "active"}) {
+		t.Errorf("conditions read %v, want the scope, the check and its when, and not the pending check", properties)
+	}
+}
