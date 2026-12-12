@@ -316,7 +316,7 @@ func (s *syncing) pull(ctx context.Context) error {
 
 	// The lock holds a connection while fetching, so bound the fetch to keep
 	// a slow provider from holding it indefinitely.
-	pullCtx, cancel := context.WithTimeout(ctx, s.timeout)
+	pullCtx, cancel := withPullTimeout(ctx, s.timeout)
 	var (
 		warnings []string
 		lasting  string
@@ -532,6 +532,10 @@ func SyncNow(ctx *gofr.Context, identifier, mode string) (*Run, error) {
 
 // background runs the rest of a sync Sync Now started; tests wait for it.
 var background = func(finish func()) { go finish() }
+
+// withPullTimeout bounds a sync's fetch; tests run its time out when they
+// choose, as a timer can't tell when the reads before it are done.
+var withPullTimeout = context.WithTimeout
 
 // toJSONValue turns a struct into the maps and slices jq works on.
 func toJSONValue(v any) (any, error) {
