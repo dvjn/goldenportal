@@ -120,6 +120,27 @@ func gitlabMapped(t *testing.T, spec Spec, items []Item) ([]Entry, string) {
 	return entries, strings.Join(out, ", ")
 }
 
+// gitlabReadsProtection is what a request carries when a source reads
+// environments' protection.
+var gitlabReadsProtection = Extras{gitlabEnvironments: {"_protection"}}
+
+// gitlabProtectionJSON is the fixture's protected environments as they
+// come in _protection: acme/api's own for production, and acme's for the
+// production tier.
+func gitlabProtectionJSON() (own, groupWide string) {
+	ownJSON, _ := json.Marshal(map[string]any{
+		"name": "production", "required_approval_count": 0,
+		"deploy_access_levels": []any{map[string]any{"id": 12, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "group_inheritance_type": 0}},
+		"approval_rules":       []any{map[string]any{"id": 38, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "required_approvals": 1, "group_inheritance_type": 0}},
+	})
+	groupJSON, _ := json.Marshal(map[string]any{
+		"name": "production", "required_approval_count": 2,
+		"deploy_access_levels": []any{map[string]any{"id": 90, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil}},
+	})
+
+	return string(ownJSON), string(groupJSON)
+}
+
 func pullGitLab(t *testing.T, config *GitLabConfig, resources ...string) (map[string][]map[string]any, map[string]error) {
 	t.Helper()
 	return pullGitLabAs(t, config, PullRequest{Resources: resources})
@@ -300,7 +321,8 @@ func TestGitLabPull(t *testing.T) {
 	f.noCI = "3"
 	spec, config := gitlabSpec(t, gitlabYAML, f.url())
 
-	pulled, failed := pullGitLab(t, config)
+	var warnings []string
+	pulled, failed := pullGitLabAs(t, config, PullRequest{Extras: gitlabReadsProtection, Warn: func(w string) { warnings = append(warnings, w) }})
 	if len(failed) != 0 {
 		t.Fatalf("failed = %v", failed)
 	}
@@ -331,6 +353,37 @@ func TestGitLabPull(t *testing.T) {
 	for _, c := range checks {
 		if got := gitlabField(pulled[c.resource], c.path...); got != gitlabSorted(c.want) {
 			t.Errorf("%s %v = %s, want %s", c.resource, c.path, got, c.want)
+		}
+	}
+	// Each environment carries every protection that applies to it: both
+	// acme/api's own and acme's for production, acme's for
+	// acme/platform/web's, none for staging, and nothing known for
+	// octo/tools, as octo refuses its own.
+	protection := map[string]string{}
+	for _, e := range pulled[gitlabEnvironments] {
+		got, _ := json.Marshal(e["_protection"])
+		protection[fmt.Sprint(e["_project"], "/", e["name"])] = string(got)
+	}
+	own, groupWide := gitlabProtectionJSON()
+	wantProtection := map[string]string{
+		"acme/api/production": "[" + own + "," + groupWide + "]", "acme/api/staging": "[]",
+		"acme/platform/web/production": "[" + groupWide + "]", "acme/platform/web/staging": "[]",
+		"octo/tools/production": "null", "octo/tools/staging": "null",
+	}
+	if !reflect.DeepEqual(protection, wantProtection) {
+		t.Errorf("protection = %v\nwant %v", protection, wantProtection)
+	}
+	// A list of each project's own, and of each group's once.
+	if !slices.Contains(warnings, "GitLab refused the protected environments of the groups octo, which take the role that manages them there, "+
+		"so every environment beneath them has a null _protection.") {
+		t.Errorf("warnings = %v, want octo's refusal", warnings)
+	}
+	for path, want := range map[string]int{
+		"/projects/1/protected_environments": 1, "/projects/2/protected_environments": 1, "/projects/3/protected_environments": 1,
+		"/groups/acme/protected_environments": 1, "/groups/acme%2Fplatform/protected_environments": 1, "/groups/octo/protected_environments": 1,
+	} {
+		if got := len(f.sent(http.MethodGet, path)); got != want {
+			t.Errorf("asked for %s %d times, want %d", path, got, want)
 		}
 	}
 	for _, project := range pulled[gitlabProjects] {
@@ -462,13 +515,13 @@ var gitlabAdded = map[string][]string{
 	gitlabJobAttempts:   append([]string{"project", "attempt", "retried", "attempts", "failedAttempts", "flaky"}, gitlabWaitNames...),
 	gitlabRunners:       gitlabRunnerNames,
 	gitlabDeployments:   {"project", "approvalRequired", "approvals", "approvedAt", "approvalSeconds", "waitSeconds"},
-	gitlabEnvironments:  {"project", "lastDeployment"},
+	gitlabEnvironments:  {"project", "lastDeployment", "protection"},
 }
 
 func TestGitLabPullAddsFields(t *testing.T) {
 	f := newGitLabFixture(t)
 	_, config := gitlabSpec(t, gitlabYAML, f.url())
-	pulled, failed := pullGitLab(t, config)
+	pulled, failed := pullGitLabAs(t, config, PullRequest{Extras: gitlabReadsProtection})
 	if len(failed) != 0 {
 		t.Fatalf("failed = %v", failed)
 	}
@@ -736,6 +789,183 @@ func TestGitLabEnabled(t *testing.T) {
 	}
 }
 
+// TestGitLabPullRefusedProtection checks GitLab refusing a project's
+// protected environments, for want of the tier or the role, or on an
+// instance without the paid tiers' API, leaves its environments'
+// protection unknown, warning of it rather than failing, while a project
+// gone since it was listed has nothing to read, and any other failure
+// fails its environments.
+func TestGitLabPullRefusedProtection(t *testing.T) {
+	shortenGitLabWaits(t)
+	f := newGitLabFixture(t)
+	_, config := gitlabSpec(t, gitlabProjectYAML("acme/api"), f.url())
+	pull := func() (map[string]any, []string, Report) {
+		t.Helper()
+		var warnings []string
+		protection := map[string]any{}
+		request := PullRequest{Resources: []string{gitlabEnvironments}, Extras: gitlabReadsProtection, Warn: func(w string) { warnings = append(warnings, w) }}
+		report, err := config.Pull(t.Context(), nil, request,
+			func(_ string, items []Item) error {
+				for _, item := range items {
+					e := item.Object.(map[string]any)
+					protection[e["name"].(string)] = e["_protection"]
+				}
+				return nil
+			})
+		if err != nil || len(report.Failed) != 0 {
+			t.Fatalf("report = %+v, err = %v", report, err)
+		}
+		return protection, warnings, report
+	}
+	const warning = "GitLab refused the protected environments of acme/api, which take GitLab Premium or Ultimate, and at least the Maintainer role there, " +
+		"so their environments' _protection is null."
+	unknown := map[string]any{"production": nil, "staging": nil}
+	for name, refuse := range map[string]func(){
+		"forbidden": func() { f.deny("/projects/1/protected_environments") },
+		"not found": func() { f.answer("/projects/1/protected_environments", gitlabNotFound) },
+	} {
+		refuse()
+		protection, warnings, report := pull()
+		if !reflect.DeepEqual(protection, unknown) || !slices.Equal(warnings, []string{warning}) || len(report.ScopeFailures) != 0 {
+			t.Errorf("%s: protection %v, warnings %v, failures %+v, want it unknown, with a warning", name, protection, warnings, report.ScopeFailures)
+		}
+		f.allow()
+	}
+	f.answer("/projects/1/protected_environments", gitlabNotFound)
+	f.answer("/projects/1", gitlabNotFound)
+	if _, warnings, report := pull(); len(warnings) != 0 || len(report.ScopeFailures) != 0 {
+		t.Errorf("project gone: warnings %v, failures %+v, want neither", warnings, report.ScopeFailures)
+	}
+	f.answer("/projects/1/protected_environments", gitlabNotFound)
+	f.answer("/projects/1", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if _, warnings, report := pull(); len(warnings) != 0 || len(report.ScopeFailures) != 1 || report.ScopeFailures[0].Resource != gitlabEnvironments {
+		t.Errorf("project unread: warnings %v, failures %+v, want environments failed", warnings, report.ScopeFailures)
+	}
+	f.answer("/projects/1/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if _, warnings, report := pull(); len(warnings) != 0 || len(report.ScopeFailures) != 1 || report.ScopeFailures[0].Refused {
+		t.Errorf("a server error: warnings %v, failures %+v, want environments failed", warnings, report.ScopeFailures)
+	}
+	// A group's list GitLab fails to give is no refusal either: the
+	// project's environments fail, rather than read as protected by
+	// nothing.
+	f.answer("/groups/acme/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if protection, warnings, report := pull(); len(protection) != 0 || len(warnings) != 0 || len(report.ScopeFailures) != 1 ||
+		report.ScopeFailures[0].Resource != gitlabEnvironments || report.ScopeFailures[0].Refused {
+		t.Errorf("a group's server error: protection %v, warnings %v, failures %+v, want environments failed", protection, warnings, report.ScopeFailures)
+	}
+}
+
+// TestGitLabProtectionGroupsAtOnce checks reading one group's protected
+// environments holds up no read of another group's, while projects beneath
+// a group being read wait for it rather than read it again.
+func TestGitLabProtectionGroupsAtOnce(t *testing.T) {
+	f := newGitLabFixture(t)
+	_, config := gitlabSpec(t, gitlabYAML, f.url())
+	client, err := newGitLabClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	octoAsked := make(chan struct{})
+	var heldUp atomic.Bool
+	f.answer("/groups/acme/protected_environments", func(w http.ResponseWriter) {
+		select {
+		case <-octoAsked:
+		case <-time.After(5 * time.Second):
+			heldUp.Store(true)
+		}
+		_, _ = w.Write([]byte("[]"))
+	})
+	f.answer("/groups/octo/protected_environments", func(w http.ResponseWriter) {
+		close(octoAsked)
+		_, _ = w.Write([]byte("[]"))
+	})
+
+	groups := newGitLabProtectionGroups()
+	var wg sync.WaitGroup
+	read := func(path string) {
+		wg.Go(func() {
+			if got, err := groups.group(t.Context(), client, path); err != nil || got == nil {
+				t.Errorf("group %s = %v, %v", path, got, err)
+			}
+		})
+	}
+	read("acme")
+	for len(f.sent(http.MethodGet, "/groups/acme/protected_environments")) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	read("acme")
+	read("octo")
+	wg.Wait()
+	if heldUp.Load() {
+		t.Error("octo's read waited for acme's")
+	}
+	if got := len(f.sent(http.MethodGet, "/groups/acme/protected_environments")); got != 1 {
+		t.Errorf("asked for acme's %d times, want once", got)
+	}
+}
+
+// TestGitLabProtectionOptIn checks a connection none of whose sources read
+// _protection asks GitLab for no protected environments, in a sync, an
+// event or a check, and so warns of no refusal, while its environments
+// carry no _protection.
+func TestGitLabProtectionOptIn(t *testing.T) {
+	f := newGitLabFixture(t)
+	spec, config := gitlabSpec(t, gitlabYAML, f.url())
+	if spec.mappedExtras().Reads(gitlabEnvironments, "_protection") {
+		t.Fatal("the test's sources read _protection")
+	}
+	f.deny("/protected_environments")
+	asked := func() []string {
+		var out []string
+		for _, r := range f.asked() {
+			if strings.Contains(r, "protected_environments") {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+
+	var warnings []string
+	pulled, failed := pullGitLabAs(t, config, PullRequest{Warn: func(w string) { warnings = append(warnings, w) }})
+	if len(failed) != 0 || len(pulled[gitlabEnvironments]) == 0 {
+		t.Fatalf("failed = %v, environments %v", failed, pulled[gitlabEnvironments])
+	}
+	for _, e := range pulled[gitlabEnvironments] {
+		if _, ok := e["_protection"]; ok {
+			t.Errorf("environment = %v, want no _protection", e)
+		}
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "protected environments") {
+			t.Errorf("warning %q, want none of protection", w)
+		}
+	}
+
+	items, err := receiveGitLab(t, config, "Deployment Hook",
+		`{"object_kind": "deployment", "deployment_id": 21, "environment": "staging", "project": {"id": 1, "path_with_namespace": "acme/api", "default_branch": "main"}}`)
+	if err != nil || len(items) != 2 || items[1].Resource != gitlabEnvironments {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	if _, ok := items[1].Object.(map[string]any)["_protection"]; ok {
+		t.Errorf("environment = %v, want no _protection", items[1].Object)
+	}
+
+	var checked []string
+	if err := spec.config.(Checker).Check(t.Context(), nil, CheckRequest{
+		Resources: spec.mappedResources(), Extras: spec.mappedExtras(), Warn: func(w string) { checked = append(checked, w) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range checked {
+		if strings.Contains(w, "protected environments") {
+			t.Errorf("check warned %q, want nothing of protection", w)
+		}
+	}
+	if got := asked(); len(got) != 0 {
+		t.Errorf("asked for %v, want no protected environments", got)
+	}
+}
+
 // TestGitLabSameFlags checks a setting an older GitLab doesn't show
 // doesn't count as one to change.
 func TestGitLabSameFlags(t *testing.T) {
@@ -860,6 +1090,7 @@ func TestGitLabPullStaysWithinTheAPI(t *testing.T) {
 }
 
 func TestGitLabReceive(t *testing.T) {
+	shortenGitLabWaits(t)
 	f := newGitLabFixture(t)
 	spec, config := gitlabSpec(t, gitlabYAML, f.url())
 
@@ -927,6 +1158,35 @@ func TestGitLabReceive(t *testing.T) {
 	items, _ = receiveGitLab(t, config, "Deployment Hook", `{"object_kind": "deployment", "deployment_id": 22, `+project+`}`)
 	if d := items[0].Object.(map[string]any); d["approvals"] != nil || d["pending_approval_count"] != nil {
 		t.Errorf("deployment = %v, want it as GitLab lists it", d)
+	}
+	// An environment carries its protection as a sync reads it, when a
+	// source reads it.
+	receiveProtected := func(body string) ([]Item, error) {
+		t.Helper()
+		return config.Receive(t.Context(), Request{
+			Resources: config.Receives(), Extras: gitlabReadsProtection, Header: http.Header{"X-Gitlab-Event": {"Deployment Hook"}, "X-Gitlab-Token": {"webhook-secret"}},
+			Body: []byte(body), WebhookSecret: "webhook-secret",
+		}, false)
+	}
+	own, groupWide := gitlabProtectionJSON()
+	for body, want := range map[string]string{
+		`{"object_kind": "deployment", "deployment_id": 21, "environment": "staging", ` + project + `}`:                                                                     "[]",
+		`{"object_kind": "deployment", "deployment_id": 22, "environment": "production", ` + project + `}`:                                                                  "[" + own + "," + groupWide + "]",
+		`{"object_kind": "deployment", "deployment_id": 21, "environment": "staging", "project": {"id": 3, "path_with_namespace": "octo/tools", "default_branch": "main"}}`: "null",
+	} {
+		items, err := receiveProtected(body)
+		if err != nil || len(items) != 2 || items[1].Resource != gitlabEnvironments {
+			t.Fatalf("items = %+v, err = %v", items, err)
+		}
+		got, ok := items[1].Object.(map[string]any)["_protection"]
+		if text, _ := json.Marshal(got); !ok || string(text) != want {
+			t.Errorf("%s: protection = %s, want %v", body, text, want)
+		}
+	}
+	// A group's list GitLab fails to give writes nothing.
+	f.answer("/groups/acme/protected_environments", gitlabServerError, gitlabServerError, gitlabServerError, gitlabServerError)
+	if items, err := receiveProtected(`{"object_kind": "deployment", "deployment_id": 21, "environment": "staging", ` + project + `}`); !errors.As(err, new(FetchError)) || items != nil {
+		t.Errorf("a group's server error: items = %+v, err = %v, want nothing written", items, err)
 	}
 	items, _ = receiveGitLab(t, config, "Pipeline Hook", `{"object_kind": "pipeline", "object_attributes": {"id": 13, "ref": "main"}, `+project+`}`)
 	if p := items[len(items)-1].Object.(map[string]any); items[len(items)-1].Resource != gitlabProjects || p["permissions"] != nil || p["cicd_catalog_enabled"] != nil ||
@@ -1046,7 +1306,7 @@ func TestGitLabCheck(t *testing.T) {
 		t.Helper()
 		var out []string
 		err := config.Check(t.Context(), nil, CheckRequest{
-			Resources: gitlabResources, IngestURL: ingest, WebhookSecret: secret,
+			Resources: gitlabResources, Extras: gitlabReadsProtection, IngestURL: ingest, WebhookSecret: secret,
 			Warn: func(warning string) { out = append(out, "warning: "+warning) },
 		})
 		if err != nil {
@@ -1065,6 +1325,14 @@ func TestGitLabCheck(t *testing.T) {
 		"The token can't read pipelines, jobs, job_attempts and runners of octo/tools; give its user at least the Reporter role there, or turn those features on for it."
 	if got := check(config); got != want {
 		t.Errorf("check = %s\nwant    %s", got, want)
+	}
+	f.denied = nil
+	// Environments' protection GitLab refuses is a warning, as it may be the
+	// instance's tier.
+	f.deny("/protected_environments")
+	if got := check(config); got != "warning: The token can't read the protected environments of octo/tools; they take GitLab Premium or Ultimate, "+
+		"and at least the Maintainer role there. Syncs go on without them, and its environments' _protection is null." {
+		t.Errorf("check of refused protection = %s", got)
 	}
 	f.denied = nil
 

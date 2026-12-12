@@ -53,7 +53,76 @@ sources:
   - `_mergeChecks`: `pipelineMustSucceed`, `discussionsMustBeResolved`.
   - `_vulnerabilities`: counts by severity, `byScanner`, `oldestCriticalAt`, `oldestHighAt`.
   - `_dependencies`: `count`, `osPackages`, `malware`, `licenses`.
-- `environments`: `_lastDeployment`.
+- `environments`: `_lastDeployment`, `_protection` (see [Protected Environments](#protected-environments)).
 - `jobs` (latest attempt per job) and `job_attempts` (every attempt): `_attempt`, `_attempts`, `_failedAttempts`, `_retried`, `_flaky`, `_queuedAt`, `_waitSeconds`, `_stageWaitSeconds`, `_manual`, `_playWaitSeconds`, `_playedBy`.
 - `deployments`: `_approvalRequired`, `_approvals`, `_approvedAt`, `_approvalSeconds`, `_waitSeconds`.
 - `runners`: `_title`, `_groups`, `_projects`, `_url`, `_lastJobAt`.
+
+## Protected Environments
+
+Protection is read only when a source on `environments` maps `_protection`. Otherwise environments have no `_protection`, and syncs, events and the integration's check don't ask GitLab for it.
+
+Each environment's `_protection` is what protects it:
+
+- A list of GitLab's protected environment objects, each with `deploy_access_levels`, `required_approval_count` and `approval_rules`: the project's own for the environment, then each group's above it for the environment's tier. GitLab enforces them all.
+- `[]`: nothing protects it.
+- `null`: GitLab refused one of the lists, so what protects it isn't known.
+
+Reading protection takes GitLab Premium or Ultimate, and Maintainer on the project. A group's list may take a higher role there, such as Owner; where GitLab refuses it, every environment beneath that group has a `null` `_protection`. Each sync warns of the projects and groups GitLab refused, without failing, and the integration's check warns of the project it checks.
+
+GitLab sends no event when protection changes, so it's current as of the last sync, or the last deployment to the environment.
+
+Which environments count as production, and how much protection is enough, is the blueprint's call. Here a production environment GitLab refused to say about skips the check, and an unprotected one fails it:
+
+```yaml
+kind: Blueprint
+metadata:
+  identifier: environment
+  title: Environment
+spec:
+  properties:
+    tier:
+      type: string
+    protection:
+      type: array
+      items:
+        type: object
+    requiredApprovals:  # the most any protection asks for; empty when not known
+      type: integer
+      compute: >-
+        .protection | if . == null then null
+        else map([.required_approval_count // 0, ((.approval_rules // []) | map(.required_approvals) | add // 0)] | max) | max // 0 end
+  sources:
+    - connection: gitlab
+      resource: environments
+      entity:
+        identifier: ._project + "/" + .name
+        properties:
+          tier: .tier
+          protection: ._protection
+```
+
+```yaml
+kind: Scorecard
+metadata:
+  identifier: deploy-safety
+  title: Deploy Safety
+spec:
+  blueprint: environment
+  tiers:
+    - name: safe
+      criteria:
+        productionApproval:
+          title: Production Requires Approval
+          when:
+            and:
+              - property: tier
+                op: eq
+                value: production
+              - property: requiredApprovals
+                op: exists
+          check:
+            property: requiredApprovals
+            op: gte
+            value: 1
+```
