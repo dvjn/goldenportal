@@ -58,7 +58,7 @@ func (f *scopedFixture) sync(report Report, entries ...Entry) int {
 	if err := writeBatched(f.t.Context(), f.db, f.id, entries, run); err != nil {
 		f.t.Fatal(err)
 	}
-	deleted, err := reconcile(f.t.Context(), f.db, f.id, f.spec, []string{"pipelines", "members"}, report, sightingsOf(entries), started)
+	deleted, err := reconcile(f.t.Context(), f.db, f.id, f.spec, []string{"pipelines", "members"}, report, sightingsOf(entries), started, run)
 	if err != nil {
 		f.t.Fatal(err)
 	}

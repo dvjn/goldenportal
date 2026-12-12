@@ -252,6 +252,7 @@ function PlatformCard({
           <Detail label="Retention Schedule">{server.retentionSchedule}</Detail>
           <Detail label="Scorecard Schedule">{server.scorecardSchedule}</Detail>
           <Detail label="Index Schedule">{server.indexSchedule}</Detail>
+          <Detail label="Rollup Schedule">{server.rollupSchedule}</Detail>
         </DetailList>
       </CardContent>
     </Card>

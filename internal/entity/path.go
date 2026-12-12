@@ -138,6 +138,10 @@ type reader struct {
 	specs   map[string]blueprint.Spec
 	ladders map[string]blueprint.Ladder
 	strict  bool
+	// typing is how many rollups deep it's looking for a rollup's type.
+	typing int
+	// reads, if set, collects what the paths it reads read.
+	reads refs
 }
 
 func (r reader) spec(identifier string) (blueprint.Spec, bool) {
@@ -156,6 +160,9 @@ func fieldFor(s Schema, strict bool, path string) (field, error) {
 // comes back one per row; a many-relation can't be read through that way.
 func (r reader) read(spec blueprint.Spec, alias, path string, hops int) (field, error) {
 	name, rest, nested := strings.Cut(path, ".")
+	if name != ResultsPath {
+		r.reads.add(Ref{Blueprint: spec.Identifier, Property: name})
+	}
 	if !nested && slices.Contains(blueprint.BuiltIns, name) {
 		return builtInField(spec, alias, name), nil
 	}
@@ -178,7 +185,7 @@ func (r reader) read(spec blueprint.Spec, alias, path string, hops int) (field, 
 		}
 		return r.scorecard(spec, alias, prop.Scorecard, prop.ID, &prop, rest)
 	case !nested:
-		return propertyField(alias, prop, spec.RetainedBy() == prop.ID), nil
+		return propertyField(alias, r.typed(spec, prop), spec.RetainedBy() == prop.ID), nil
 	case !prop.IsRelation():
 		return field{}, fmt.Errorf("%s follows %s, which isn't a relation or a scorecard", path, name)
 	case prop.Many:
@@ -280,6 +287,8 @@ func propertyField(alias string, prop blueprint.Property, retainedBy bool) field
 		fld.jsonb, fld.many, fld.kind, fld.relation = alias+".relations", prop.Many, "relation", prop.Relation
 	case prop.Compute != "":
 		fld.jsonb, fld.many = alias+".computed", prop.Type == "array"
+	case prop.Refreshed():
+		fld.jsonb, fld.many = alias+".derived", prop.Type == "array"
 	default:
 		fld.jsonb, fld.many = alias+".properties", prop.Type == "array"
 	}
@@ -316,6 +325,7 @@ func (r reader) results(spec blueprint.Spec, alias, path, rest string, hops int)
 // scorecard. Strict, a published scorecard must grade spec and have the
 // check rest names; one not yet published has nothing to compare.
 func (r reader) scorecard(spec blueprint.Spec, alias, scorecard, name string, prop *blueprint.Property, rest string) (field, error) {
+	r.reads.add(Ref{Scorecard: scorecard})
 	ladder, published := r.ladders[scorecard]
 	if r.strict && published {
 		switch {

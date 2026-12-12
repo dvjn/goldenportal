@@ -60,8 +60,8 @@ var (
 
 // Property is a value entities have. Connections write stored properties,
 // including relations, whose values are identifiers of entities of another
-// blueprint. The portal derives the others, from a lookup through relations or a jq
-// computation.
+// blueprint. The portal derives the others, from a lookup through relations, a jq
+// computation or a rollup of related entities.
 type Property struct {
 	ID          string   `json:"identifier"`
 	Title       string   `json:"title"`
@@ -85,13 +85,21 @@ type Property struct {
 	// type is "scorecard".
 	Scorecard string `json:"scorecard,omitempty"`
 	// Compute is a jq expression evaluated against the entity.
-	Compute string   `json:"compute,omitempty"`
+	Compute string `json:"compute,omitempty"`
+	// Rollup works the value out from related entities.
+	Rollup  *Rollup  `json:"rollup,omitempty"`
 	Display *Display `json:"display,omitempty"`
 	line    int
 }
 
 // Derived reports whether the portal works the value out, so connections can't write it.
-func (p Property) Derived() bool { return p.Lookup != "" || p.Compute != "" || p.IsScorecard() }
+func (p Property) Derived() bool {
+	return p.Lookup != "" || p.Compute != "" || p.Rollup != nil || p.IsScorecard()
+}
+
+// Refreshed reports whether the portal works the value out from other
+// entities and stores it apart, refreshing it after each change to them.
+func (p Property) Refreshed() bool { return p.Rollup != nil }
 
 func (p Property) IsRelation() bool { return p.Relation != "" }
 
@@ -155,7 +163,7 @@ var (
 	SpecFields     = []string{"properties", "sources", "catalog", "entity", "retention"}
 	PropertyFields = []string{
 		"title", "description", "type", "format", "enum", "required", "pattern", "minLength", "maxLength",
-		"minimum", "maximum", "items", "relation", "many", "lookup", "compute", "scorecard", "display",
+		"minimum", "maximum", "items", "relation", "many", "lookup", "compute", "rollup", "scorecard", "display",
 	}
 	ItemsFields   = []string{"type", "format", "enum"}
 	CatalogFields = []string{"columns", "queries", "tabs"}
@@ -176,6 +184,7 @@ const DocumentKind = "Blueprint"
 func Parse(source string) (Spec, []Issue) {
 	p := &parser{}
 	doc := configdoc.ReadDocument(&p.Reader, source, DocumentKind)
+	p.blueprint = doc.Identifier
 	spec := Spec{
 		Identifier: doc.Identifier, Title: doc.Meta.Title, Description: doc.Meta.Description,
 		Icon: doc.Meta.Icon, Color: doc.Meta.Color, Properties: []Property{}, Sources: []Source{},
@@ -211,11 +220,18 @@ func Parse(source string) (Spec, []Issue) {
 		}
 	}
 	p.checkNames(spec)
+	p.checkRollups(spec)
+	p.checkComputesOfRollups(spec)
 
 	return spec, p.Issues
 }
 
-type parser struct{ configdoc.Reader }
+// parser reads a blueprint document; blueprint is its identifier, the
+// entity a rollup is for belongs to it.
+type parser struct {
+	configdoc.Reader
+	blueprint string
+}
 
 func (p *parser) property(id, path string, key, node *yaml.Node) Property {
 	prop := Property{ID: id, Title: id, line: key.Line}
@@ -243,7 +259,7 @@ func (p *parser) shape(prop Property, path string, key *yaml.Node, fields map[st
 	if n := fields["many"]; n != nil {
 		p.Errorf(n, path+".many", "only relations can be many; arrays hold many values")
 	}
-	if fields["lookup"] != nil || fields["compute"] != nil {
+	if fields["lookup"] != nil || fields["compute"] != nil || fields["rollup"] != nil {
 		return p.derived(prop, path, key, fields)
 	}
 	prop.Type = p.Text(fields["type"], path+".type")
@@ -346,7 +362,7 @@ func (p *parser) relation(prop Property, path string, fields map[string]*yaml.No
 	prop.Required = p.Bool(fields["required"], path+".required")
 	for _, name := range []string{
 		"type", "format", "enum", "pattern", "minLength", "maxLength", "minimum", "maximum",
-		"items", "lookup", "compute", "scorecard",
+		"items", "lookup", "compute", "rollup", "scorecard",
 	} {
 		if n := fields[name]; n != nil {
 			p.Errorf(n, path+"."+name, "relations can't have %s", name)
@@ -369,7 +385,7 @@ func (p *parser) scorecard(prop Property, path string, key *yaml.Node, fields ma
 	}
 	for _, name := range []string{
 		"format", "enum", "required", "pattern", "minLength", "maxLength", "minimum", "maximum",
-		"items", "many", "lookup", "compute",
+		"items", "many", "lookup", "compute", "rollup",
 	} {
 		if n := fields[name]; n != nil {
 			p.Errorf(n, path+"."+name, "scorecard properties can't have %s; the scorecard works the value out", name)
@@ -379,17 +395,34 @@ func (p *parser) scorecard(prop Property, path string, key *yaml.Node, fields ma
 	return prop
 }
 
-// derived reads a looked-up or computed property. Their values aren't
-// written by connections, so they take no constraints.
+// derived reads a looked-up, computed or rolled-up property. Their values
+// aren't written by connections, so they take no constraints.
 func (p *parser) derived(prop Property, path string, key *yaml.Node, fields map[string]*yaml.Node) Property {
-	if fields["lookup"] != nil && fields["compute"] != nil {
-		p.Errorf(fields["compute"], path, "a property looks up or computes its value, not both")
+	var ways []string
+	for _, way := range []string{"lookup", "compute", "rollup"} {
+		if fields[way] != nil {
+			ways = append(ways, way)
+		}
+	}
+	if len(ways) > 1 {
+		p.Errorf(fields[ways[1]], path, "a property looks up, computes or rolls up its value, only one of them, and this has %s", strings.Join(ways, " and "))
 		return prop
 	}
 	for _, name := range []string{"enum", "required", "pattern", "minLength", "maxLength", "minimum", "maximum"} {
 		if n := fields[name]; n != nil {
 			p.Errorf(n, path+"."+name, "%s only applies to stored properties, which connections write", name)
 		}
+	}
+	if fields["rollup"] != nil {
+		prop = p.rollup(prop, path, key, fields)
+		if n := fields["items"]; n != nil {
+			if prop.Type != "array" {
+				p.Errorf(n, path+".items", "only array properties have items")
+			} else {
+				prop.Items = p.items(n, path+".items")
+			}
+		}
+		return prop
 	}
 
 	if n := fields["lookup"]; n != nil {

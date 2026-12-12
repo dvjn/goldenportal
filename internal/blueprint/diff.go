@@ -59,6 +59,8 @@ func Diff(previous, next Spec) []Change {
 				return false, "looks up " + p.Lookup
 			case p.Compute != "":
 				return false, "computes " + article(p.Type)
+			case p.Rollup != nil:
+				return false, "rolls up " + p.Rollup.Describe()
 			case p.IsRelation() && p.Required:
 				return true, "adds a required relation to " + p.Relation
 			case p.IsRelation():
@@ -139,6 +141,7 @@ func valueChange(a, b Property) (bool, []string) {
 			a.Type != b.Type || a.Format != b.Format || !reflect.DeepEqual(a.Items, b.Items), "type",
 			a.Lookup != b.Lookup, "lookup",
 			a.Compute != b.Compute, "compute",
+			!reflect.DeepEqual(a.Rollup, b.Rollup), "rollup",
 		)
 		// Switching between stored and derived drops or orphans stored values.
 		return a.Derived() != b.Derived(), fields

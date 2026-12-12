@@ -83,6 +83,9 @@ type serverInfo struct {
 	// IndexSchedule is when the indexes published configuration asks for
 	// are built and dropped between publishes, a cron expression.
 	IndexSchedule string `json:"indexSchedule"`
+	// RollupSchedule is when every rollup is refreshed in full, a cron
+	// expression.
+	RollupSchedule string `json:"rollupSchedule"`
 }
 
 func describeConfig(cfg config.Config, oidc *auth.OIDC, scimServer *scim.Server) serverConfig {
@@ -128,6 +131,7 @@ func describeConfig(cfg config.Config, oidc *auth.OIDC, scimServer *scim.Server)
 			RetentionSchedule: cfg.GetOrDefault(entity.RetentionScheduleEnv, entity.DefaultRetentionSchedule),
 			ScorecardSchedule: cfg.GetOrDefault(scorecard.EvaluationScheduleEnv, scorecard.DefaultEvaluationSchedule),
 			IndexSchedule:     cfg.GetOrDefault(index.ScheduleEnv, index.DefaultSchedule),
+			RollupSchedule:    cfg.GetOrDefault(entity.RefreshScheduleEnv, entity.DefaultRefreshSchedule),
 		},
 	}
 }

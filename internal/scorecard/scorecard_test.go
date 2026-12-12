@@ -353,3 +353,52 @@ func TestPendingCriteriaAreReported(t *testing.T) {
 		t.Errorf("the plan doesn't give pending criteria their status and count: %s", plan.batch)
 	}
 }
+
+// TestPendingChecksDontLoop checks a scorecard whose pending check reads a
+// rollup of its own tiers publishes, as the check isn't run, and the same
+// check run is a loop.
+func TestPendingChecksDontLoop(t *testing.T) {
+	parse := func(source string) blueprint.Spec {
+		spec, issues := blueprint.Parse(source)
+		if configdoc.HasErrors(issues) {
+			t.Fatalf("%+v", issues)
+		}
+		return spec
+	}
+	specs := map[string]blueprint.Spec{
+		"team": parse(`kind: Blueprint
+metadata: {identifier: team, title: Team}
+spec:
+  properties:
+    gold: {rollup: {query: {blueprint: repository, filter: {property: owner, op: eq, value: $entity}}, share: {property: _scorecards.health, op: eq, value: gold}}}
+`),
+		"repository": parse(`kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    owner: {relation: team}
+    ownerGold: {lookup: owner.gold}
+`),
+	}
+	health := func(status string) map[string]blueprint.Ladder {
+		spec, issues := Parse(`kind: Scorecard
+metadata: {identifier: health, title: Health}
+spec:
+  blueprint: repository
+  tiers:
+    - name: gold
+      criteria:
+        teamGold: {` + status + `check: {property: ownerGold, op: gt, value: 50}}
+`)
+		if configdoc.HasErrors(issues) {
+			t.Fatalf("%+v", issues)
+		}
+		return Ladders(map[string]Spec{"health": spec})
+	}
+	if loop := entity.ScorecardLoop(specs, health("pending: true, "), "health"); loop != "" {
+		t.Errorf("pending check: loop %q, want none", loop)
+	}
+	if loop := entity.ScorecardLoop(specs, health(""), "health"); loop == "" {
+		t.Error("run check: no loop, want health reading team.gold, which reads health")
+	}
+}

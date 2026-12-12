@@ -280,7 +280,7 @@ func TestParseReportsProblemsWithLines(t *testing.T) {
 		{"bad target", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      relation: Team", "spec.properties.a.relation", "relation must name a blueprint", 6},
 		{"long lookup", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    m:\n      lookup: a.b.c.d.e", "spec.properties.m.lookup", "1 to 3 relations", 6},
 		{"bad jq", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      type: string\n      compute: .a |", "spec.properties.c.compute", "not valid jq", 7},
-		{"lookup and compute", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      lookup: a.b\n      compute: .a", "spec.properties.c", "not both", 7},
+		{"lookup and compute", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      lookup: a.b\n      compute: .a", "spec.properties.c", "only one of them", 7},
 		{"constraint on derived", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    c:\n      type: string\n      compute: .a\n      required: true", "spec.properties.c.required", "only applies to stored", 8},
 		{"display as", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      type: boolean\n      display: {as: progress}", "spec.properties.a.display.as", "boolean properties show as badge, check", 7},
 		{"display unit", "kind: Blueprint\nmetadata: {identifier: s, title: S}\nspec:\n  properties:\n    a:\n      type: string\n      display: {unit: ms}", "spec.properties.a.display.unit", "only numbers have a unit", 7},
@@ -629,5 +629,32 @@ func TestDiffSources(t *testing.T) {
 				t.Fatalf("change = %+v", got)
 			}
 		})
+	}
+}
+
+// TestLadderConditionsLeaveOutPendingChecks checks the conditions a
+// scorecard's results follow from leave out checks waiting for data,
+// which aren't run.
+func TestLadderConditionsLeaveOutPendingChecks(t *testing.T) {
+	r := &configdoc.Reader{}
+	doc := configdoc.ReadDocument(r, `kind: Scorecard
+metadata: {identifier: health, title: Health}
+spec:
+  blueprint: repository
+  filter: {property: archived, op: ne, value: true}
+  tiers:
+    - name: bronze
+      criteria:
+        owned: {check: {property: owner, op: exists}, when: {property: active, op: eq, value: true}}
+        released: {pending: true, check: {property: latestReleaseAt, op: exists}}
+        deployed: {pending: True, check: {property: lastDeployAt, op: exists}}
+`, "Scorecard")
+	got := conditions(doc.Spec, configdoc.Field(doc.Spec, "tiers"))
+	var properties []string
+	for _, f := range got {
+		properties = append(properties, f.Property)
+	}
+	if !slices.Equal(properties, []string{"archived", "owner", "active"}) {
+		t.Errorf("conditions read %v, want the scope, the check and its when, and not the pending check", properties)
 	}
 }

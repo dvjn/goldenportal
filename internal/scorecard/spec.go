@@ -95,10 +95,20 @@ func Ladders(specs map[string]Spec) map[string]blueprint.Ladder {
 	ladders := make(map[string]blueprint.Ladder, len(specs))
 	for identifier, spec := range specs {
 		ladder := blueprint.Ladder{Title: spec.Title, Blueprint: spec.Blueprint}
+		if spec.Filter != nil {
+			ladder.Conditions = append(ladder.Conditions, *spec.Filter)
+		}
 		for _, tier := range spec.Tiers {
 			rung := blueprint.Rung{Name: tier.Name, Title: tier.Title, Color: tier.Color, Criteria: map[string]any{}}
 			for _, criterion := range tier.Criteria {
 				rung.Criteria[criterion.ID] = nil
+				if criterion.Pending {
+					continue
+				}
+				ladder.Conditions = append(ladder.Conditions, criterion.Check)
+				if criterion.When != nil {
+					ladder.Conditions = append(ladder.Conditions, *criterion.When)
+				}
 			}
 			ladder.Tiers = append(ladder.Tiers, rung)
 		}
@@ -340,6 +350,14 @@ func Check(ctx context.Context, db configdoc.DB, spec Spec) ([]configdoc.Issue, 
 		if err := entity.CheckFilter(entity.Schema{Blueprint: bp, Blueprints: published, Ladders: ladders}, c.filter); err != nil {
 			issues = append(issues, configdoc.Issue{Severity: configdoc.SeverityError, Path: c.path, Line: c.line, Message: err.Error()})
 		}
+	}
+	ladders = maps.Clone(ladders)
+	ladders[spec.Identifier] = Ladders(map[string]Spec{spec.Identifier: spec})[spec.Identifier]
+	if loop := entity.ScorecardLoop(published, ladders, spec.Identifier); loop != "" {
+		issues = append(issues, configdoc.Issue{
+			Severity: configdoc.SeverityError, Path: "spec", Line: spec.line,
+			Message: "rollups of its tiers feed its checks, which read them in a loop: " + loop,
+		})
 	}
 	if configdoc.Rechecking(ctx) || spec.source == "" {
 		return issues, nil

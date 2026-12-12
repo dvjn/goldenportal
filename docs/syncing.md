@@ -21,6 +21,8 @@ Most syncs read only what changed since the last one, so they stay quick. They u
 
 Now and then, a complete sync reads everything and also removes entities whose objects are gone. `complete` sets how often. The first sync, and the first after you change a source or the connection, are always complete.
 
+After each sync or push that changes entities, the [rollups](blueprints.md#rollups) that read them refresh.
+
 ## Systems Without a Connector
 
 When no connector fits, `http` reads any JSON API. You name each resource and say where it lives; everything above works the same.

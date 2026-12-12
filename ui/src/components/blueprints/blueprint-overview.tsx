@@ -9,6 +9,7 @@ import {
   type LucideIcon,
   Repeat2,
   ShieldCheck,
+  Sigma,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { PropertyType } from "@/components/blueprints/property-type";
@@ -34,6 +35,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import {
   type Blueprint,
   type BlueprintSpec,
+  describeRollup,
   type Property,
   propertySource,
   type Retention,
@@ -49,6 +51,7 @@ const sources: Record<ReturnType<typeof propertySource>, { label: string; icon: 
   lookup: { label: "Lookup", icon: Repeat2 },
   compute: { label: "Computed", icon: Calculator },
   scorecard: { label: "Scorecard", icon: ShieldCheck },
+  rollup: { label: "Rollup", icon: Sigma },
 };
 
 // BlueprintOverview shows a blueprint read-only: what each property holds,
@@ -199,7 +202,8 @@ function RuleText({ children }: Readonly<{ children: ReactNode }>) {
 
 function Source({ property }: Readonly<{ property: Property }>) {
   const source = sources[propertySource(property)];
-  const detail = property.lookup ?? property.compute;
+  const detail =
+    property.lookup ?? property.compute ?? (property.rollup && describeRollup(property.rollup));
 
   return (
     <div className="grid gap-1">

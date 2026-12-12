@@ -6,7 +6,11 @@ import (
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/dvjn/goldenportal/internal/configdoc"
+	"github.com/dvjn/goldenportal/internal/filter"
+	"github.com/dvjn/goldenportal/internal/widget"
 )
 
 // Check finds problems that depend on other blueprints: relation targets and
@@ -104,6 +108,13 @@ func (s Spec) hasValue(id string) bool {
 	return ok && prop.Lookup == "" && !prop.IsRelation() && !prop.IsScorecard()
 }
 
+// RollsUp reports whether any rollup of s reads identifier's entities.
+func (s Spec) RollsUp(identifier string) bool {
+	return slices.ContainsFunc(s.Properties, func(prop Property) bool {
+		return prop.Rollup != nil && prop.Rollup.Query.Blueprint == identifier
+	})
+}
+
 // RelatesTo reports whether any relation of s targets identifier.
 func (s Spec) RelatesTo(identifier string) bool {
 	return slices.ContainsFunc(s.Properties, func(prop Property) bool { return prop.Relation == identifier })
@@ -139,6 +150,10 @@ type Ladder struct {
 	// Deleted marks a scorecard a pending change deletes, which nothing
 	// may read.
 	Deleted bool `json:"-"`
+	// Conditions are what its results follow from: the filters its scope,
+	// checks and whens compare with, which a rollup of its tiers reads
+	// through.
+	Conditions []filter.Filter `json:"-"`
 }
 
 // Rung is one tier of a ladder.
@@ -205,10 +220,42 @@ func Ladders(ctx context.Context, db configdoc.DB) (map[string]Ladder, error) {
 				ladder.Tiers[i].Title = rung.Name
 			}
 		}
+		ladder.Conditions = conditions(doc.Spec, tiers)
 		ladders[identifier] = ladder
 	}
 
 	return ladders, nil
+}
+
+// conditions reads the filters a scorecard's scope, checks and whens
+// compare with, leaving out any that don't read, and those of checks
+// waiting for data, which aren't run.
+func conditions(spec, tiers *yaml.Node) []filter.Filter {
+	nodes := []*yaml.Node{configdoc.Field(spec, "filter")}
+	for _, tier := range tiers.Content {
+		criteria := configdoc.Field(tier, "criteria")
+		if criteria == nil {
+			continue
+		}
+		for i := 1; i < len(criteria.Content); i += 2 {
+			criterion := criteria.Content[i]
+			if (&configdoc.Reader{}).Bool(configdoc.Field(criterion, "pending"), "pending") {
+				continue
+			}
+			nodes = append(nodes, configdoc.Field(criterion, "check"), configdoc.Field(criterion, "when"))
+		}
+	}
+	var out []filter.Filter
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if f := widget.ReadFilter(&configdoc.Reader{}, node, ""); f != nil {
+			out = append(out, *f)
+		}
+	}
+
+	return out
 }
 
 // CheckScorecards checks each scorecard property names a published

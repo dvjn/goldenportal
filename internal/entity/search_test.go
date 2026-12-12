@@ -48,10 +48,10 @@ func TestListSearchesWithTrigramsAndCountsOnlyTheFirstPage(t *testing.T) {
 	spec := service(t)
 	spec.ID = serviceID
 	where := `WHERE e.blueprint_id = '` + serviceID + `' AND (lower(e.title) LIKE lower($1) OR lower(e.identifier) LIKE lower($1))`
-	columns := []string{"id", "b", "i", "t", "p", "r", "c", "conn", "ca", "ua", "k0", "k1"}
+	columns := []string{"id", "b", "i", "t", "p", "r", "c", "d", "conn", "ca", "ua", "k0", "k1"}
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	row := func(rows *sqlmock.Rows, identifier string) *sqlmock.Rows {
-		return rows.AddRow("id-"+identifier, "service", identifier, identifier, []byte(`{}`), []byte(`{}`), []byte(`{}`), "gitlab", t0, t0,
+		return rows.AddRow("id-"+identifier, "service", identifier, identifier, []byte(`{}`), []byte(`{}`), []byte(`{}`), []byte(`{}`), "gitlab", t0, t0,
 			`"`+identifier+`"`, `"`+identifier+`"`)
 	}
 	mock.ExpectQuery(`^SELECT e.id, 'service', .* FROM entities e\s+`+regexp.QuoteMeta(where)+`\s+ORDER BY e.title, e.identifier\s+LIMIT \$2$`).
