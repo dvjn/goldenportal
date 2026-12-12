@@ -49,6 +49,7 @@ func Register(app httpx.Routes, baseURL, key string) {
 	app.POST("connections/{identifier}/check", checkNow)
 	app.AddCronJob(SyncSchedule, "sync-pull-connections", syncAll)
 	app.AddCronJob(PruneSchedule, "prune-push-runs", prunePushRunsJob)
+	app.AddCronJob(EmptyCheckSchedule, "check-empty-properties", recheckEmptyJob)
 	app.OnStart(func(ctx *gofr.Context) error { return NewStore(ctx.SQL).finishInterrupted(ctx) })
 	app.GET("blueprints/{identifier}/usage", blueprintUsage)
 	app.GET("connection-status", listStatus)

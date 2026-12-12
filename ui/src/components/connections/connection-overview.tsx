@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Loader2 } from "lucide-react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { CardSection, CardTitleBar } from "@/components/card-sections";
 import { IconTile } from "@/components/catalog/blueprint-icon";
 import { BlueprintLabel } from "@/components/catalog/blueprint-label";
+import { Code } from "@/components/code";
 import { Detail, DetailList } from "@/components/detail-list";
 import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
@@ -59,25 +60,42 @@ function ReadsCard({ identifier }: Readonly<{ identifier: string }>) {
               <ul className="grid gap-2 text-sm">
                 {sources.map((source, index) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: a blueprint may read one resource twice, with two filters.
-                  <li key={index} className="flex items-center justify-between gap-3">
-                    <Link
-                      to="/blueprints/$identifier"
-                      params={{ identifier: source.blueprint }}
-                      className="min-w-0 hover:underline"
-                    >
-                      <BlueprintLabel blueprint={source.blueprint} />
-                    </Link>
-                    <span className="flex items-center gap-3">
-                      <Badge variant={source.mode === "upsert" ? "outline" : "secondary"}>
-                        {source.mode === "upsert" ? "Upsert" : "Reconcile"}
-                      </Badge>
-                      <span
-                        className="font-medium tabular-nums"
-                        title={`${formatCount(entities(source.blueprint))} ${entities(source.blueprint) === 1 ? "entity" : "entities"}`}
+                  <li key={index} className="grid gap-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <Link
+                        to="/blueprints/$identifier"
+                        params={{ identifier: source.blueprint }}
+                        className="min-w-0 hover:underline"
                       >
-                        {formatCount(entities(source.blueprint))}
+                        <BlueprintLabel blueprint={source.blueprint} />
+                      </Link>
+                      <span className="flex items-center gap-3">
+                        <Badge variant={source.mode === "upsert" ? "outline" : "secondary"}>
+                          {source.mode === "upsert" ? "Upsert" : "Reconcile"}
+                        </Badge>
+                        <span
+                          className="font-medium tabular-nums"
+                          title={`${formatCount(entities(source.blueprint))} ${entities(source.blueprint) === 1 ? "entity" : "entities"}`}
+                        >
+                          {formatCount(entities(source.blueprint))}
+                        </span>
                       </span>
-                    </span>
+                    </div>
+                    {source.empty.map((e) => (
+                      <span
+                        key={`${e.property}:${e.expression}`}
+                        className="flex items-start gap-1.5 text-xs text-muted-foreground"
+                      >
+                        <TriangleAlert
+                          className="mt-0.5 size-3.5 shrink-0 text-warning"
+                          aria-hidden
+                        />
+                        <span>
+                          <code className="font-mono">{e.property}</code> is empty on every entity:{" "}
+                          <Code>{e.expression}</Code> gave nothing.
+                        </span>
+                      </span>
+                    ))}
                   </li>
                 ))}
               </ul>

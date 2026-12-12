@@ -28,6 +28,9 @@ type ReadSource struct {
 	Blueprint string `json:"blueprint"`
 	Title     string `json:"title"`
 	Mode      string `json:"mode"`
+	// Empty are the stored properties it maps that no entity of the
+	// blueprint has, as the connection's latest run found.
+	Empty []EmptyProperty `json:"empty"`
 }
 
 // Feed is a blueprint a connection maps to or has written entities of.
@@ -87,7 +90,12 @@ func ListStatus(ctx *gofr.Context) ([]Status, error) {
 		return nil, err
 	}
 
-	return statuses(sources, published, lastRuns, counts), nil
+	empty, err := emptyProperties(ctx, ctx.SQL)
+	if err != nil {
+		return nil, err
+	}
+
+	return statuses(sources, published, lastRuns, counts, empty), nil
 }
 
 // latestRuns finds each connection's newest run, or its running sync, which
@@ -129,7 +137,9 @@ func latestRuns(ctx *gofr.Context) (map[string]Run, error) {
 // statuses puts together each published connection's status. It feeds the
 // blueprints whose published sources name it, and any it wrote entities of
 // before they stopped naming it.
-func statuses(sources map[string]string, published map[string]blueprint.Spec, lastRuns map[string]Run, counts map[string]map[string]int) []Status {
+func statuses(sources map[string]string, published map[string]blueprint.Spec, lastRuns map[string]Run, counts map[string]map[string]int,
+	empty map[emptyKey][]EmptyProperty,
+) []Status {
 	list := []Status{}
 	for id, source := range sources {
 		status := Status{Connection: id, Feeds: []Feed{}, Sources: []ReadSource{}}
@@ -141,7 +151,10 @@ func statuses(sources map[string]string, published map[string]blueprint.Spec, la
 		spec.AddSources(published)
 		for _, m := range spec.sources {
 			feeds[m.Blueprint] = 0
-			status.Sources = append(status.Sources, ReadSource{Resource: m.Resource, Blueprint: m.Blueprint, Title: cmp.Or(published[m.Blueprint].Title, m.Blueprint), Mode: m.Mode})
+			status.Sources = append(status.Sources, ReadSource{
+				Resource: m.Resource, Blueprint: m.Blueprint, Title: cmp.Or(published[m.Blueprint].Title, m.Blueprint), Mode: m.Mode,
+				Empty: emptyIn(published[m.Blueprint], m.Source, empty[emptyKey{id, m.Blueprint}]),
+			})
 		}
 		slices.SortStableFunc(status.Sources, func(a, b ReadSource) int { return cmp.Compare(a.Resource, b.Resource) })
 		for bp, count := range counts[id] {

@@ -315,6 +315,7 @@ function SourcesCard({ spec, usage }: Readonly<{ spec: BlueprintSpec; usage?: Us
                 source={source}
                 properties={spec.properties}
                 title={run?.title}
+                empty={run?.empty}
                 icon={
                   <ConnectionTile
                     connection={connectionList?.find((c) => c.identifier === source.connection)}
