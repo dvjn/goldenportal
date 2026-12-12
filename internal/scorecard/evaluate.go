@@ -20,12 +20,14 @@ import (
 	"github.com/dvjn/goldenportal/internal/telemetry"
 )
 
-// Criterion outcomes. Skipped is neutral: the criterion's when doesn't
-// match the entity.
+// Criterion outcomes. Skipped and pending are neutral: a skipped
+// criterion's when doesn't match the entity, and a pending one waits for
+// data, so it isn't run.
 const (
 	StatusPassed  = "passed"
 	StatusFailed  = "failed"
 	StatusSkipped = "skipped"
+	StatusPending = "pending"
 )
 
 // Result is how one entity did on a scorecard.
@@ -38,6 +40,7 @@ type Result struct {
 	Passed   int                        `json:"passed"`
 	Failed   int                        `json:"failed"`
 	Skipped  int                        `json:"skipped"`
+	Pending  int                        `json:"pending"`
 	Criteria map[string]CriterionResult `json:"criteria"`
 }
 
@@ -237,6 +240,7 @@ const (
 	passedSQL  = "'" + StatusPassed + "'"
 	failedSQL  = "'" + StatusFailed + "'"
 	skippedSQL = "'" + StatusSkipped + "'"
+	pendingSQL = "'" + StatusPending + "'"
 )
 
 // evaluationPlan is a scorecard's evaluation as SQL. batch, empty when the
@@ -318,9 +322,14 @@ func compileEvaluation(specs map[string]blueprint.Spec, spec Spec, scorecardID s
 	after := arg(firstID)
 	plan.after = len(args) - 1
 	limit := arg(batchSize)
-	var statuses, reached, ranks []string
+	var statuses, reached, ranks, unearned []string
 	for _, tier := range spec.Tiers {
+		first := len(statuses) + 1
 		for _, c := range tier.Criteria {
+			if c.Pending {
+				statuses = append(statuses, pendingSQL)
+				continue
+			}
 			check, err := where(c.Check)
 			if err != nil {
 				return evaluationPlan{}, err
@@ -335,8 +344,13 @@ func compileEvaluation(specs map[string]blueprint.Spec, spec Spec, scorecardID s
 			}
 			statuses = append(statuses, "CASE "+status+" END")
 		}
-		// A tier is reached when none of its criteria, nor any below, failed.
-		when := "WHEN NOT " + failedSQL + " = ANY(statuses[1:" + strconv.Itoa(len(statuses)) + "])"
+		// A tier with pending checks needs one that passed: a badge earned on
+		// no check that ran would mislead.
+		own := "statuses[" + strconv.Itoa(first) + ":" + strconv.Itoa(len(statuses)) + "]"
+		unearned = append(unearned, pendingSQL+" = ANY("+own+") AND NOT "+passedSQL+" = ANY("+own+")")
+		// A tier is reached when none of its criteria, nor any below, failed,
+		// and it and every tier below earned it.
+		when := "WHEN NOT " + failedSQL + " = ANY(statuses[1:" + strconv.Itoa(len(statuses)) + "]) AND NOT (" + strings.Join(unearned, " OR ") + ")"
 		reached = append(reached, when+" THEN "+arg(tier.Name))
 		ranks = append(ranks, when+" THEN "+strconv.Itoa(len(ranks)+1))
 	}
@@ -359,23 +373,24 @@ func compileEvaluation(specs map[string]blueprint.Spec, spec Spec, scorecardID s
 				cardinality(array_positions(statuses, ` + passedSQL + `)) AS passed,
 				cardinality(array_positions(statuses, ` + failedSQL + `)) AS failed,
 				cardinality(array_positions(statuses, ` + skippedSQL + `)) AS skipped,
+				cardinality(array_positions(statuses, ` + pendingSQL + `)) AS pending,
 				(SELECT jsonb_object_agg(k, jsonb_build_object('status', v)) FROM unnest(` + criteria + `::text[], statuses) AS c (k, v)) AS criteria
 			FROM checked
 		), scored AS (
 			SELECT *, CASE WHEN passed + failed > 0 THEN 100 * passed / (passed + failed) END AS score FROM counted
 		), written AS (
-			INSERT INTO scorecard_results AS r (scorecard_id, entity_id, tier, tier_rank, score, passed, failed, skipped, criteria)
-			SELECT $1::uuid, s.entity_id, s.tier, s.tier_rank, s.score, s.passed, s.failed, s.skipped, s.criteria
+			INSERT INTO scorecard_results AS r (scorecard_id, entity_id, tier, tier_rank, score, passed, failed, skipped, pending, criteria)
+			SELECT $1::uuid, s.entity_id, s.tier, s.tier_rank, s.score, s.passed, s.failed, s.skipped, s.pending, s.criteria
 			FROM scored s
 			LEFT JOIN LATERAL (
 				SELECT * FROM scorecard_results o WHERE o.scorecard_id = $1::uuid AND o.entity_id = s.entity_id LIMIT 1
 			) o ON true
-			WHERE o.entity_id IS NULL OR (o.tier, o.tier_rank, o.score, o.passed, o.failed, o.skipped, o.criteria)
-				IS DISTINCT FROM (s.tier, s.tier_rank, s.score, s.passed, s.failed, s.skipped, s.criteria)
+			WHERE o.entity_id IS NULL OR (o.tier, o.tier_rank, o.score, o.passed, o.failed, o.skipped, o.pending, o.criteria)
+				IS DISTINCT FROM (s.tier, s.tier_rank, s.score, s.passed, s.failed, s.skipped, s.pending, s.criteria)
 			ORDER BY s.entity_id
 			ON CONFLICT (scorecard_id, entity_id) DO UPDATE
 				SET tier = excluded.tier, tier_rank = excluded.tier_rank, score = excluded.score, passed = excluded.passed, failed = excluded.failed,
-					skipped = excluded.skipped, criteria = excluded.criteria,
+					skipped = excluded.skipped, pending = excluded.pending, criteria = excluded.criteria,
 					changed_at = CASE WHEN r.tier = excluded.tier THEN r.changed_at ELSE now() END
 			RETURNING 1
 		)

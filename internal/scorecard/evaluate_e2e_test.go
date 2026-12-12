@@ -70,13 +70,14 @@ type stored struct {
 	passed   int
 	failed   int
 	skipped  int
+	pending  int
 	statuses map[string]string
 }
 
 func (f *publishFixture) results(scorecard string) map[string]stored {
 	f.t.Helper()
 	rows, err := f.db.QueryContext(f.t.Context(), `
-		SELECT e.identifier, r.tier, r.tier_rank, r.score, r.passed, r.failed, r.skipped, r.criteria FROM scorecard_results r
+		SELECT e.identifier, r.tier, r.tier_rank, r.score, r.passed, r.failed, r.skipped, r.pending, r.criteria FROM scorecard_results r
 		JOIN entities e ON e.id = r.entity_id
 		JOIN config_documents d ON d.id = r.scorecard_id
 		WHERE d.kind = 'scorecard' AND d.identifier = $1`, scorecard)
@@ -91,7 +92,7 @@ func (f *publishFixture) results(scorecard string) map[string]stored {
 			s          stored
 			criteria   []byte
 		)
-		if err := rows.Scan(&identifier, &s.tier, &s.rank, &s.score, &s.passed, &s.failed, &s.skipped, &criteria); err != nil {
+		if err := rows.Scan(&identifier, &s.tier, &s.rank, &s.score, &s.passed, &s.failed, &s.skipped, &s.pending, &criteria); err != nil {
 			f.t.Fatal(err)
 		}
 		var outcomes map[string]CriterionResult
@@ -265,4 +266,118 @@ func TestBlueprintPublishKeepsScorecardsAnswerable(t *testing.T) {
 
 	// A change no scorecard reads publishes.
 	f.publish("blueprints", "service", strings.Replace(gradedYAML, "    tier: {type: string}\n", "    tier: {type: string}\n    language: {type: string}\n", 1))
+}
+
+// pendingScorecard is a scorecard whose pending checks wait on a property the
+// blueprint doesn't have yet, beside a check on bronze that runs.
+const pendingScorecard = `kind: Scorecard
+metadata: {identifier: pending, title: Pending}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        owned: {check: {property: team, op: exists}}
+        documented:
+          pending: true
+          check: {property: runbook, op: exists}
+    - name: silver
+      criteria:
+        documentedToo:
+          pending: true
+          when: {property: tier, op: eq, value: critical}
+          check: {property: runbook, op: exists}
+`
+
+// TestPendingChecksWait checks a pending check isn't run, so it needn't be
+// answerable, and counts neither for nor against a tier: entities land in
+// the tiers their other checks give them, and the change to or from
+// pending is evaluated as any edit is.
+func TestPendingChecksWait(t *testing.T) {
+	f := newPublishFixture(t)
+	f.publish("blueprints", "team", teamYAML)
+	f.publish("blueprints", "service", gradedYAML)
+	f.addEntity("team", "core", `{}`)
+	f.addGraded("owned", `{"tier": "critical"}`, `{"team": "core"}`, `{"critical": true}`)
+	f.addGraded("bare", `{}`, `{}`, `{"critical": false}`)
+
+	f.publish("scorecards", "pending", pendingScorecard)
+	f.evaluateQueued()
+	score := func(n int) *int { return &n }
+	got := f.results("pending")
+	want := map[string]stored{
+		"owned": {tier: "bronze", rank: 1, score: score(100), passed: 1, pending: 2, statuses: map[string]string{
+			"owned": StatusPassed, "documented": StatusPending, "documentedToo": StatusPending,
+		}},
+		"bare": {tier: "", score: score(0), failed: 1, pending: 2, statuses: map[string]string{
+			"owned": StatusFailed, "documented": StatusPending, "documentedToo": StatusPending,
+		}},
+	}
+	for identifier, w := range want {
+		g := got[identifier]
+		if g.score == nil || g.tier != w.tier || g.rank != w.rank || *g.score != *w.score || g.passed != w.passed || g.failed != w.failed ||
+			g.skipped != 0 || g.pending != w.pending || !maps.Equal(g.statuses, w.statuses) {
+			t.Errorf("%s = %+v, want %+v", identifier, g, w)
+		}
+	}
+
+	// A tier with only pending checks isn't reached, nor any above it; one
+	// with a passed check beside a pending one is. Skipped alone still reaches.
+	const earned = `kind: Scorecard
+metadata: {identifier: earned, title: Earned}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        owned: {check: {property: team, op: exists}}
+        documented: {pending: true, check: {property: runbook, op: exists}}
+    - name: silver
+      criteria:
+        onlyPending: {pending: true, check: {property: runbook, op: exists}}
+    - name: gold
+      criteria:
+        skippedOnly: {when: {property: tier, op: eq, value: nothing}, check: {property: team, op: exists}}
+`
+	f.publish("scorecards", "earned", earned)
+	f.evaluateQueued()
+	if g := f.results("earned"); g["owned"].tier != "bronze" || g["bare"].tier != "" {
+		t.Errorf("tiers = owned %q, bare %q, want bronze and none (silver has only pending checks, so gold is out of reach)", g["owned"].tier, g["bare"].tier)
+	}
+	const skipped = `kind: Scorecard
+metadata: {identifier: skippedtier, title: Skipped}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        skippedOnly: {when: {property: tier, op: eq, value: nothing}, check: {property: team, op: exists}}
+`
+	f.publish("scorecards", "skippedtier", skipped)
+	f.evaluateQueued()
+	if g := f.results("skippedtier"); g["owned"].tier != "bronze" || g["bare"].tier != "bronze" {
+		t.Errorf("a tier of skipped checks gives %q and %q, want bronze for both", g["owned"].tier, g["bare"].tier)
+	}
+
+	// Publishing without the pending line runs the check, which publishing
+	// refuses while it reads a property the blueprint lacks.
+	runs := strings.Replace(pendingScorecard, "        documented:\n          pending: true\n          check: {property: runbook",
+		"        documented:\n          check: {property: runbook", 1)
+	d, _ := configdoc.DocumentsOf("scorecards")
+	if _, err := d.SaveDraft(f.ctx, "pending", runs); err == nil || !strings.Contains(err.Error(), `service has no property "runbook"`) {
+		t.Errorf("a check that runs on a missing property: err = %v", err)
+	}
+
+	// Changing a check to or from pending is a new version, evaluated again.
+	runs = strings.Replace(runs, "property: runbook, op: exists}\n    - name: silver", "property: tier, op: exists}\n    - name: silver", 1)
+	f.publish("scorecards", "pending", runs)
+	f.evaluateQueued()
+	if g := f.results("pending")["owned"]; g.statuses["documented"] != StatusPassed || g.pending != 1 {
+		t.Errorf("after the check runs, owned = %+v", g)
+	}
+	f.publish("scorecards", "pending", pendingScorecard)
+	f.evaluateQueued()
+	if g := f.results("pending")["owned"]; g.statuses["documented"] != StatusPending || g.pending != 2 {
+		t.Errorf("after the check is pending again, owned = %+v", g)
+	}
 }

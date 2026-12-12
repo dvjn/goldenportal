@@ -224,6 +224,7 @@ const scoreFields: Record<string, string> = {
   passed: "Passed",
   failed: "Failed",
   skipped: "Skipped",
+  pending: "Waiting for Data",
   failing: "Failing",
   checks: "Checks",
 };
