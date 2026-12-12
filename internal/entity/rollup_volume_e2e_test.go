@@ -46,6 +46,27 @@ spec:
               - {property: finishedAt, op: within, value: 30d}
 `
 
+// Teams owning the repositories, half with a Slack channel, and computes
+// on repositories reading their rollups and a lookup of their team's
+// channel.
+const (
+	volumeTeams    = 500
+	volumeTeamYAML = `kind: Blueprint
+metadata: {identifier: team, title: Team}
+spec:
+  properties:
+    slackChannel: {type: string}
+`
+	volumeComputes = `    owner: {relation: team}
+    ownerChannel: {lookup: owner.slackChannel}
+    releaseState:
+      type: string
+      compute: 'if .latestReleaseAt == null then "never" elif .latestReleaseShipsArtifact then "ships" else "no-artifact" end'
+    reachable: {type: boolean, compute: '.ownerChannel != null'}
+    busy: {type: boolean, compute: '.productionDeploys > 5'}
+`
+)
+
 // TestRollupsAtVolume times one full refresh of four rollups over a large
 // instance's repositories, releases and deployments, and checks one
 // repository's values against what its rows say.
@@ -120,4 +141,42 @@ func TestRollupsAtVolume(t *testing.T) {
 		"latestReleaseAt": want.releasedAt, "latestReleaseShipsArtifact": want.ships,
 		"latestProductionDeployNeededApproval": want.approval, "productionDeploys": float64(want.deploys),
 	})
+
+	// The same refresh with computes reading the rollups and a lookup.
+	teams := pgtest.Publish(t, db, "blueprint", "team", volumeTeamYAML)
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO entities (blueprint_id, identifier, title, connection_id, properties)
+			SELECT $1, 't' || n, 'Team ' || n, $2, CASE WHEN n % 2 = 0 THEN jsonb_build_object('slackChannel', '#t' || n) ELSE '{}' END
+			FROM generate_series(1, $3) n`, []any{teams, f.connection, volumeTeams}},
+		{`UPDATE entities SET relations = jsonb_build_object('owner', 't' || (substr(identifier, 2)::int % $2 + 1)) WHERE blueprint_id = $1`, []any{repositories, volumeTeams}},
+		{`ANALYZE entities`, nil},
+	} {
+		if _, err := db.ExecContext(t.Context(), statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.republish("repository", volumeRepositoryYAML+volumeComputes)
+	s = f.schema("repository")
+	started = time.Now()
+	if read, written, err := f.store.refreshAll(t.Context(), s); err != nil || read != volumeRepositories || written != volumeRepositories {
+		t.Errorf("with computes, read %d and wrote %d (%v), want every repository", read, written, err)
+	}
+	t.Logf("one full refresh of the 4 rollups and 3 computes reading them and a lookup took %s", time.Since(started).Round(time.Millisecond))
+	again = time.Now()
+	if _, written, err := f.store.refreshAll(t.Context(), s); err != nil || written != 0 {
+		t.Errorf("refreshing again wrote %d (%v), want none", written, err)
+	}
+	t.Logf("refreshing again, with nothing changed, took %s", time.Since(again).Round(time.Millisecond))
+	// r5 is owned by t6, which has a channel.
+	state := "no-artifact"
+	if want.ships {
+		state = "ships"
+	}
+	got := f.derived("repository", "r5")
+	if got["releaseState"] != state || got["reachable"] != true || got["busy"] != (want.deploys > 5) {
+		t.Errorf("r5 = %v, want releaseState %s, reachable and busy %t", got, state, want.deploys > 5)
+	}
 }

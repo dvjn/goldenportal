@@ -13,9 +13,10 @@ import (
 
 // CheckRollups checks a blueprint's rollups as publishing it would leave
 // them: each works out over the blueprint it queries, which not yet
-// published is a warning, and none reads itself through other rollups and
-// the scorecards that read them. A blueprint without any can close such a
-// loop too, as through a lookup another blueprint's rollup filters on, so
+// published is a warning, and none, nor any compute reading rollups or
+// lookups, reads itself through other rollups, such computes and the
+// scorecards that read them. A blueprint without any can close such a
+// loop too, as through a lookup another blueprint's compute reads, so
 // every blueprint is checked, whichever is published last.
 func CheckRollups(ctx context.Context, db configdoc.DB, spec blueprint.Spec) ([]configdoc.Issue, error) {
 	published, err := blueprint.Published(ctx, db)
@@ -36,6 +37,15 @@ func CheckRollups(ctx context.Context, db configdoc.DB, spec blueprint.Spec) ([]
 
 	var issues []configdoc.Issue
 	for _, prop := range spec.Properties {
+		if prop.Compute != "" && prop.Refreshed() {
+			if loop := rollupLoop(specs, ladders, readNode{blueprint: spec.Identifier, property: prop.ID}); loop != "" {
+				issues = append(issues, configdoc.Issue{
+					Severity: configdoc.SeverityError, Path: "spec.properties." + prop.ID + ".compute",
+					Message: "computed properties and rollups can't read each other in a loop, and this one reads itself: " + loop,
+				})
+			}
+			continue
+		}
 		if prop.Rollup == nil {
 			continue
 		}
@@ -98,7 +108,7 @@ func closedLoops(published, specs map[string]blueprint.Spec, ladders map[string]
 	return issues
 }
 
-const closedLoopMessage = "rollups can't read each other in a loop, and publishing this closes one: "
+const closedLoopMessage = "computed properties and rollups can't read each other in a loop, and publishing this closes one: "
 
 // ScorecardLoop says how a scorecard's results read themselves through
 // rollups of its tiers, as ladders has it, or "" when they don't.
@@ -106,8 +116,9 @@ func ScorecardLoop(specs map[string]blueprint.Spec, ladders map[string]blueprint
 	return rollupLoop(specs, ladders, readNode{scorecard: scorecard})
 }
 
-// readNode is a rollup, by its blueprint and property, or a scorecard's
-// results, both of which the portal works out from what they read.
+// readNode is a refreshed property, by its blueprint and property, or a
+// scorecard's results, both of which the portal works out from what they
+// read.
 type readNode struct{ blueprint, property, scorecard string }
 
 func (n readNode) String() string {
@@ -119,7 +130,8 @@ func (n readNode) String() string {
 }
 
 // rollupLoop finds a way from start back to itself through what each
-// rollup and scorecard on it reads, and writes it out, or "" for none.
+// refreshed property and scorecard on it reads, and writes it out, or ""
+// for none.
 func rollupLoop(specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladder, start readNode) string {
 	visited := map[readNode]bool{}
 	var path []readNode
@@ -153,7 +165,7 @@ func rollupLoop(specs map[string]blueprint.Spec, ladders map[string]blueprint.La
 	return strings.Join(append(names, start.String()), " reads ")
 }
 
-// readsOf lists the rollups and scorecards n reads.
+// readsOf lists the refreshed properties and scorecards n reads.
 func readsOf(specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladder, n readNode) []readNode {
 	var refs []Ref
 	if n.scorecard != "" {
@@ -166,10 +178,15 @@ func readsOf(specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladde
 	} else {
 		spec := specs[n.blueprint]
 		prop, ok := spec.Property(n.property)
-		if !ok || prop.Rollup == nil {
+		if !ok || !prop.Refreshed() {
 			return nil
 		}
-		refs = RollupReads(Schema{Blueprint: spec, Blueprints: specs, Ladders: ladders}, prop)
+		refs = RefreshedReads(Schema{Blueprint: spec, Blueprints: specs, Ladders: ladders}, prop)
+		// A compute reads the rollups it names on its own entity, which a
+		// loop can run through as well.
+		for _, id := range spec.RefreshedInputs(prop) {
+			refs = append(refs, Ref{Blueprint: n.blueprint, Property: id})
+		}
 	}
 	var out []readNode
 	for _, ref := range refs {

@@ -94,7 +94,8 @@ func queueReaders(ctx context.Context, db DB, matches func(Ref) bool) {
 	refreshSoon(ctx, lender, readers(specs, ladders, matches)...)
 }
 
-// readers lists the blueprints with a rollup reading what matches.
+// readers lists the blueprints with a refreshed property reading what
+// matches.
 func readers(specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladder, matches func(Ref) bool) []string {
 	var names []string
 	for _, identifier := range slices.Sorted(maps.Keys(specs)) {
@@ -108,7 +109,7 @@ func readers(specs map[string]blueprint.Spec, ladders map[string]blueprint.Ladde
 		}
 		s := Schema{Blueprint: spec, Blueprints: specs, Ladders: ladders}
 		if slices.ContainsFunc(spec.Properties, func(prop blueprint.Property) bool {
-			return prop.Rollup != nil && slices.ContainsFunc(RollupReads(s, prop), matches)
+			return prop.Refreshed() && slices.ContainsFunc(RefreshedReads(s, prop), matches)
 		}) {
 			names = append(names, identifier)
 		}

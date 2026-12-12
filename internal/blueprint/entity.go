@@ -144,40 +144,229 @@ func (s Spec) ValidateEntity(in Entity) (_ Entity, titleCut bool, _ []string) {
 
 // Compute evaluates the computed properties against an entity, flat as
 // paths see it: its properties and relations beside identifier, title and
-// blueprint. A value that fails or doesn't match its type is left out,
-// with the reason.
+// blueprint, and the computes it names, worked out before it. A value
+// that fails or doesn't match its type is left out, with the reason.
+// Those reading a rollup or lookup are left to ComputeRefreshed.
 func (s Spec) Compute(ctx context.Context, entity Entity) (map[string]any, []string) {
+	return s.compute(ctx, entity, nil, nil, s.written)
+}
+
+// ComputeRefreshed evaluates the computed properties reading a rollup or
+// lookup, in the order RefreshOrder gives, as Compute does the others,
+// with values beside the entity's own: those computed as it was written
+// and its rollups, which each sees, and its looked-up values, which each
+// sees only those of it names.
+func (s Spec) ComputeRefreshed(ctx context.Context, entity Entity, values, lookups map[string]any, order []ComputeStep) (map[string]any, []string) {
+	return s.compute(ctx, entity, values, lookups, order)
+}
+
+// ComputeStep is a compute in the order computes are worked out in, with
+// what it names of the computes worked out with it, before it, and of the
+// lookups.
+type ComputeStep struct {
+	Property
+	Names []string
+}
+
+func (s Spec) compute(ctx context.Context, entity Entity, known, lookups map[string]any, steps []ComputeStep) (map[string]any, []string) {
 	values := map[string]any{}
 	var problems []string
 
-	input := make(map[string]any, len(entity.Properties)+len(entity.Relations)+3)
+	input := make(map[string]any, len(entity.Properties)+len(entity.Relations)+len(known)+3)
 	for key, value := range entity.Properties {
 		input[key] = value
 	}
 	for key, value := range relationsForJQ(entity.Relations) {
 		input[key] = value
 	}
+	for key, value := range known {
+		input[key] = value
+	}
 	input["identifier"], input["title"], input["blueprint"] = entity.Identifier, entity.Title, s.Identifier
-	for _, prop := range s.Properties {
-		if prop.Compute == "" {
-			continue
-		}
-		value, err := evaluate(ctx, prop.Compute, input)
+	for _, step := range steps {
+		value, err := evaluateWith(ctx, step, input, values, lookups)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("properties.%s: %v", prop.ID, err))
+			problems = append(problems, fmt.Sprintf("properties.%s: %v", step.ID, err))
 			continue
 		}
 		if value == nil {
 			continue
 		}
-		if wrong := checkValue(prop.Type, prop.Format, nil, prop.Items, value); len(wrong) > 0 {
-			problems = append(problems, fmt.Sprintf("properties.%s %s", prop.ID, wrong[0]))
+		if wrong := checkValue(step.Type, step.Format, nil, step.Items, value); len(wrong) > 0 {
+			problems = append(problems, fmt.Sprintf("properties.%s %s", step.ID, wrong[0]))
 			continue
 		}
-		values[prop.ID] = value
+		values[step.ID] = value
 	}
 
 	return values, problems
+}
+
+// evaluateWith runs a compute over input with the values of the computes
+// and lookups it names added, and only those, so what it gives never
+// depends on which others come before it or what they look up.
+func evaluateWith(ctx context.Context, step ComputeStep, input, values, lookups map[string]any) (any, error) {
+	type kept struct {
+		value any
+		ok    bool
+	}
+	before := make(map[string]kept, len(step.Names))
+	for _, name := range step.Names {
+		value, ok := input[name]
+		before[name] = kept{value, ok}
+		if worked, ok := values[name]; ok {
+			input[name] = worked
+		} else if looked, ok := lookups[name]; ok {
+			input[name] = looked
+		} else {
+			delete(input, name)
+		}
+	}
+	defer func() {
+		for name, was := range before {
+			if was.ok {
+				input[name] = was.value
+			} else {
+				delete(input, name)
+			}
+		}
+	}()
+
+	return evaluate(ctx, step.Compute, input)
+}
+
+// RefreshOrder lists the computes worked out at refresh, each after the
+// ones of them it names. A refresh works it out once, for every entity.
+func (s Spec) RefreshOrder() []ComputeStep { return s.computeOrder(true) }
+
+// computeOrder lists the computes worked out after each sync, or those
+// worked out as entities are written, each after the ones of them it
+// names. Publishing refuses computes naming each other in a loop; one
+// left over runs in the order written.
+func (s Spec) computeOrder(afterSync bool) []ComputeStep {
+	var pending []Property
+	for _, prop := range s.Properties {
+		if prop.Compute != "" && prop.AfterSync == afterSync {
+			pending = append(pending, prop)
+		}
+	}
+	names := func(prop Property, among []Property) []string {
+		var ids []string
+		for _, other := range among {
+			if other.ID != prop.ID && slices.Contains(prop.reads, other.ID) {
+				ids = append(ids, other.ID)
+			}
+		}
+		return ids
+	}
+	all := slices.Clone(pending)
+	if afterSync {
+		for _, prop := range s.Properties {
+			if prop.Lookup != "" {
+				all = append(all, prop)
+			}
+		}
+	}
+	ordered := make([]ComputeStep, 0, len(pending))
+	for len(pending) > 0 {
+		at := max(slices.IndexFunc(pending, func(prop Property) bool { return len(names(prop, pending)) == 0 }), 0)
+		ordered = append(ordered, ComputeStep{Property: pending[at], Names: names(pending[at], all)})
+		pending = slices.Delete(pending, at, at+1)
+	}
+
+	return ordered
+}
+
+// RefreshedInputs lists the lookups, rollups and computes worked out
+// after each sync that a compute reads by name, in the order the
+// blueprint has them: what's only known once the portal has worked it out
+// after a sync.
+func (s Spec) RefreshedInputs(prop Property) []string {
+	if prop.Compute == "" {
+		return nil
+	}
+	var names []string
+	for _, other := range s.Properties {
+		refreshed := other.Lookup != "" || other.Rollup != nil || other.Compute != "" && other.AfterSync
+		if refreshed && other.ID != prop.ID && slices.Contains(prop.reads, other.ID) {
+			names = append(names, other.ID)
+		}
+	}
+
+	return names
+}
+
+// markAfterSync marks the computes reading a lookup or rollup, directly or
+// through other computes so marked.
+func markAfterSync(spec Spec) {
+	for changed := true; changed; {
+		changed = false
+		for i, prop := range spec.Properties {
+			if !prop.AfterSync && len(spec.RefreshedInputs(prop)) > 0 {
+				spec.Properties[i].AfterSync, changed = true, true
+			}
+		}
+	}
+}
+
+// checkComputeLoops refuses computes reading each other in a loop, which
+// leaves none of them an order to be worked out in.
+func (p *parser) checkComputeLoops(spec Spec) {
+	reads := func(prop Property) []string {
+		var ids []string
+		for _, other := range spec.Properties {
+			if other.Compute != "" && other.ID != prop.ID && slices.Contains(prop.reads, other.ID) {
+				ids = append(ids, other.ID)
+			}
+		}
+		return ids
+	}
+	reported := map[string]bool{}
+	for _, prop := range spec.Properties {
+		if prop.Compute == "" || reported[prop.ID] {
+			continue
+		}
+		loop := computeLoop(prop.ID, func(id string) []string { other, _ := spec.Property(id); return reads(other) })
+		if loop == nil {
+			continue
+		}
+		for _, id := range loop {
+			reported[id] = true
+		}
+		p.Issues = append(p.Issues, Issue{
+			Severity: SeverityError, Path: "spec.properties." + prop.ID + ".compute", Line: prop.line,
+			Message: "computed properties can't read each other in a loop, and this one reads itself: " + strings.Join(append(loop, prop.ID), " reads "),
+		})
+	}
+}
+
+// computeLoop finds a way from start back to itself through what each
+// compute reads, as the computes on it, start first, or nil for none.
+func computeLoop(start string, reads func(string) []string) []string {
+	visited := map[string]bool{}
+	var path []string
+	var walk func(id string) bool
+	walk = func(id string) bool {
+		path = append(path, id)
+		for _, next := range reads(id) {
+			if next == start {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				if walk(next) {
+					return true
+				}
+			}
+		}
+		path = path[:len(path)-1]
+		return false
+	}
+	if walk(start) {
+		return path
+	}
+
+	return nil
 }
 
 // evaluate runs a jq expression and returns its first result.

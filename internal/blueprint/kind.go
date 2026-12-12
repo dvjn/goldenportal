@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lib/pq"
@@ -287,12 +288,13 @@ func recompute(ctx context.Context, db configdoc.DB, spec Spec) error {
 	return nil
 }
 
-// computations maps each computed property to its expression and type.
+// computations maps each computed property to its expression and type,
+// and whether it's worked out after each sync rather than as it's written.
 func (s Spec) computations() map[string]string {
 	out := map[string]string{}
 	for _, prop := range s.Properties {
 		if prop.Compute != "" {
-			out[prop.ID] = prop.Type + ":" + prop.Format + ":" + prop.Compute
+			out[prop.ID] = prop.Type + ":" + prop.Format + ":" + strconv.FormatBool(prop.Refreshed()) + ":" + prop.Compute
 		}
 	}
 
