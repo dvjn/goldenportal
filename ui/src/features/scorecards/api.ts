@@ -78,7 +78,7 @@ export function tierTitles(tiers: Pick<Tier, "name" | "title">[]): Map<string, s
   return new Map([["", "No Tier"], ...tiers.map((tier) => [tier.name, tier.title] as const)]);
 }
 
-export type Status = "passed" | "failed" | "skipped";
+export type Status = "passed" | "failed" | "skipped" | "pending";
 
 export type Result = {
   // tier is the highest tier reached, or empty for none.
@@ -87,6 +87,7 @@ export type Result = {
   passed: number;
   failed: number;
   skipped: number;
+  pending: number;
   criteria: Record<string, { status: Status }>;
 };
 
@@ -121,6 +122,7 @@ export type Summary = {
     passed: number;
     failed: number;
     skipped: number;
+    pending: number;
   }[];
 };
 

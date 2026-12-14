@@ -58,7 +58,10 @@ type Criterion struct {
 	// When, if set, skips the criterion for entities it doesn't match.
 	When *entity.Filter `json:"when,omitempty"`
 	// Fix tells people what to do when the check fails.
-	Fix                 string `json:"fix,omitempty"`
+	Fix string `json:"fix,omitempty"`
+	// Pending holds the criterion back until the data it reads exists: it
+	// isn't run, and it counts for no tier.
+	Pending             bool `json:"pending,omitempty"`
 	checkLine, whenLine int
 }
 
@@ -67,7 +70,7 @@ type Criterion struct {
 var (
 	SpecFields      = []string{"blueprint", "filter", "tiers"}
 	TierFields      = []string{"name", "title", "color", "criteria"}
-	CriterionFields = []string{"title", "description", "check", "when", "fix"}
+	CriterionFields = []string{"title", "description", "check", "when", "fix", "pending"}
 )
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
@@ -208,6 +211,7 @@ func parseTier(r *configdoc.Reader, path string, node *yaml.Node, graded string,
 		if n := criterionFields["when"]; n != nil {
 			c.When, c.whenLine = readCondition(r, n, criterionPath+".when", "when is", "when", graded), n.Line
 		}
+		c.Pending = r.Bool(criterionFields["pending"], criterionPath+".pending")
 		tier.Criteria = append(tier.Criteria, c)
 	})
 	if len(tier.Criteria) == 0 {
@@ -273,6 +277,10 @@ func (s Spec) conditions() []condition {
 	}
 	for i, tier := range s.Tiers {
 		for _, c := range tier.Criteria {
+			// A pending check may read what the blueprint doesn't have yet.
+			if c.Pending {
+				continue
+			}
 			path := fmt.Sprintf("spec.tiers[%d].criteria.%s", i, c.ID)
 			out = append(out, condition{path + ".check", c.checkLine, c.Check})
 			if c.When != nil {

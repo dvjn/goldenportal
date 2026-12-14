@@ -43,6 +43,7 @@ type CriterionAt struct {
 	Passed  int    `json:"passed"`
 	Failed  int    `json:"failed"`
 	Skipped int    `json:"skipped"`
+	Pending int    `json:"pending"`
 }
 
 // resultFrom joins results to their entities as e, which a compiled filter
@@ -138,6 +139,8 @@ func summarize(ctx context.Context, db configdoc.DB, scorecardID string, spec Sp
 			at.Failed = count
 		case StatusSkipped:
 			at.Skipped = count
+		case StatusPending:
+			at.Pending = count
 		}
 	}
 	if err := criteria.Err(); err != nil {
@@ -239,7 +242,7 @@ func readResults(ctx context.Context, db configdoc.DB, spec Spec, matching strin
 	after := keyset.Predicate(p.Ranges(arg))
 	rows, err := db.QueryContext(ctx, `
 		SELECT `+arg(spec.Blueprint)+`::text, e.identifier, e.title, r.changed_at, `+evaluatedAt+`, r.tier, r.score,
-			r.passed, r.failed, r.skipped, r.criteria, `+strings.Join(p.Order.Keys(), ", ")+resultFrom+`
+			r.passed, r.failed, r.skipped, r.pending, r.criteria, `+strings.Join(p.Order.Keys(), ", ")+resultFrom+`
 		LEFT JOIN scorecard_evaluations v ON v.scorecard_id = r.scorecard_id`+matching+`
 			AND `+after+`
 		ORDER BY `+p.Order.SQL()+`
@@ -273,7 +276,7 @@ func resultOrder(sort string) keyset.Order {
 	switch field {
 	case "score":
 		by = keyset.Order{score, tier}
-	case "passed", "failed", "skipped":
+	case "passed", "failed", "skipped", "pending":
 		by = keyset.Order{{SQL: "r." + field, Type: keyset.Number, Desc: desc}, tier, score}
 	default:
 		by = keyset.Order{tier, score}
@@ -289,7 +292,7 @@ func scanResult(scan func(...any) error) (EntityResult, error) {
 	)
 	if err := scan(
 		&r.Blueprint, &r.Identifier, &r.Title, &r.ChangedAt, &r.EvaluatedAt, &r.Tier, &r.Score,
-		&r.Passed, &r.Failed, &r.Skipped, &criteria,
+		&r.Passed, &r.Failed, &r.Skipped, &r.Pending, &criteria,
 	); err != nil {
 		return EntityResult{}, err
 	}
@@ -308,7 +311,7 @@ type EntityScorecard struct {
 func entityResults(ctx context.Context, db configdoc.DB, blueprintIdentifier, identifier string) ([]EntityScorecard, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT s.identifier, $1::text, e.identifier, e.title, r.changed_at, `+evaluatedAt+`, r.tier, r.score,
-			r.passed, r.failed, r.skipped, r.criteria
+			r.passed, r.failed, r.skipped, r.pending, r.criteria
 		FROM scorecard_results r
 		LEFT JOIN scorecard_evaluations v ON v.scorecard_id = r.scorecard_id
 		JOIN config_documents s ON s.id = r.scorecard_id
