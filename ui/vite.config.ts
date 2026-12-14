@@ -64,6 +64,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
+    // Above the setup's 5 s wait, so a stuck wait fails as itself.
+    testTimeout: 15_000,
     coverage: {
       provider: "v8",
       reporter: ["lcov", "text-summary"],

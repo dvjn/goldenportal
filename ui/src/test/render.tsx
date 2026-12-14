@@ -1,19 +1,12 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { type RenderOptions, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { ThemeProvider } from "@/components/theme-provider";
-import { queryDefaults } from "@/lib/query-defaults";
 import { createAppRouter } from "@/router";
+import { createTestQueryClient } from "./query-client";
 
-export function createTestQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { ...queryDefaults.queries, gcTime: Infinity },
-      mutations: { retry: false },
-    },
-  });
-}
+export { createTestQueryClient };
 
 export function renderWithQueryClient(
   ui: ReactElement,

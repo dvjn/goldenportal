@@ -7,11 +7,6 @@ import { readUiState, writeUiState } from "@/hooks/use-ui-state";
 import { acmeConfig, ada, fail, ok, stubApi } from "@/test/api";
 import { renderRoute } from "@/test/render";
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/lib/api")>();
-  return { ...original, api: original.createApi("http://localhost/api/web") };
-});
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });

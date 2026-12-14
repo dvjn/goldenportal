@@ -1,5 +1,5 @@
 import type { InMemorySpanExporter, ReadableSpan } from "@opentelemetry/sdk-trace";
-import { MutationCache, MutationObserver, QueryClient } from "@tanstack/react-query";
+import { MutationCache, MutationObserver } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -7,12 +7,17 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { createTestQueryClient } from "@/test/query-client";
 
 const sdk = vi.hoisted(() => ({
   imported: false,
   exporter: undefined as InMemorySpanExporter | undefined,
   tracing: undefined as { flush(): Promise<void> } | undefined,
 }));
+
+// Each load imports the API client afresh, with the tracing it reads, which
+// the shared test client, made once, would not.
+vi.unmock("./api");
 
 // The tracing chunk sends its spans to memory here, and notes it was loaded.
 vi.mock("./tracing-sdk", async (importOriginal) => {
@@ -65,7 +70,7 @@ async function load(path: string, tracing?: { sampleRatio: number }) {
     routeTree: root.addChildren([thing]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
-  const queryClient = new QueryClient({ mutationCache: new MutationCache(mutationTracing) });
+  const queryClient = createTestQueryClient({ mutationCache: new MutationCache(mutationTracing) });
 
   const firstLoad = router.load();
   await startTracing(router, Promise.resolve({ tracing }));
