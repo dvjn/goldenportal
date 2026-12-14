@@ -71,6 +71,51 @@ func TestSourcesRead(t *testing.T) {
 	}
 }
 
+// TestSourcesReadExtras checks a connection knows which fields beginning
+// with _ the sources of each resource name, wherever in a source, so a
+// connector adds those that cost reads only when one does.
+func TestSourcesReadExtras(t *testing.T) {
+	spec := sourced(t, sourcedYAML+`---
+kind: Blueprint
+metadata: {identifier: service, title: Service}
+spec:
+  properties:
+    tier: {type: string}
+    owner: {type: string}
+  sources:
+    - connection: tracker
+      resource: services
+      filter: ._live
+      entity:
+        identifier: .id
+        title: '.["_title"]'
+        properties: {tier: ._tier.name, owner: (.a_b | ._owner)}
+    - connection: tracker
+      resource: teams
+      entity: {identifier: ._project + "/" + .name}
+    - connection: other
+      resource: teams
+      entity: {identifier: ._elsewhere}
+`)
+	got := spec.mappedExtras()
+	want := Extras{"services": {"_live", "_owner", "_tier", "_title"}, "teams": {"_project"}}
+	for resource, fields := range want {
+		for _, field := range fields {
+			if !got.Reads(resource, field) {
+				t.Errorf("Reads(%s, %s) = false, want true; extras %v", resource, field, got)
+			}
+		}
+	}
+	for _, miss := range [][2]string{{"teams", "_elsewhere"}, {"teams", "_live"}, {"services", "_project"}, {"services", "_protection"}} {
+		if got.Reads(miss[0], miss[1]) {
+			t.Errorf("Reads(%s, %s) = true, want false; extras %v", miss[0], miss[1], got)
+		}
+	}
+	if Extras(nil).Reads("services", "_live") {
+		t.Error("no extras read nothing")
+	}
+}
+
 // TestPublishSources checks a blueprint version resets only the resources
 // whose sources from the connection it adds or changes, and forces a
 // complete sync only for a reconcile one.

@@ -15,8 +15,8 @@ import (
 // Check signs in, reaches each group and project the config lists, reads
 // one page of each resource asked for from the first of them, and checks
 // it can set up the webhooks, saying in one go what access is missing. What
-// stops only the webhooks it warns of, since syncs still read everything
-// without them.
+// stops only the webhooks, or environments' protection a source reads, it
+// warns of, since syncs still read everything else without them.
 func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckRequest) error {
 	client, err := newGitLabClient(c)
 	if err != nil {
@@ -69,6 +69,17 @@ func (c *GitLabConfig) Check(ctx context.Context, _ configdoc.DB, request CheckR
 	warnings, err := check.webhookWarnings(ctx, request)
 	if err != nil {
 		return err
+	}
+	if request.Extras.Reads(gitlabEnvironments, gitlabProtection) && check.project != nil && gitlabEnabled(check.project, gitlabEnvironments) {
+		var page any
+		_, err := client.get(ctx, "projects/"+idOf(check.project["id"])+"/protected_environments?per_page=1", &page)
+		switch {
+		case gitlabRefused(err):
+			warnings = append(warnings, fmt.Sprintf("The token can't read the protected environments of %s; they take %s. "+
+				"Syncs go on without them, and its environments' _protection is null.", check.project["path_with_namespace"], gitlabProtectionNeeds))
+		case err != nil:
+			return err
+		}
 	}
 	for _, warning := range warnings {
 		request.Warn(warning)

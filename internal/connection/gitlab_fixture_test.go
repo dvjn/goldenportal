@@ -319,6 +319,18 @@ func (f *gitlabFixture) serveData(w http.ResponseWriter, r *http.Request, path s
 			}
 		}
 		f.page(w, r, out)
+	// acme protects the production tier of every project beneath it, which
+	// acme/platform adds nothing to, and octo shows its own only to the
+	// Owner role.
+	case parts[0] == "groups" && len(parts) == 3 && parts[2] == "protected_environments" && parts[1] == "acme":
+		f.page(w, r, []map[string]any{{
+			"name": "production", "required_approval_count": float64(2),
+			"deploy_access_levels": []any{map[string]any{"id": float64(90), "access_level": float64(40), "access_level_description": "Maintainers", "user_id": nil, "group_id": nil}},
+		}})
+	case parts[0] == "groups" && len(parts) == 3 && parts[2] == "protected_environments" && parts[1] == "acme%2fplatform":
+		f.page(w, r, []map[string]any{})
+	case parts[0] == "groups" && len(parts) == 3 && parts[2] == "protected_environments" && parts[1] == "octo":
+		f.reply(w, http.StatusForbidden, map[string]any{"message": "403 Forbidden"})
 	case path == "/runners/1":
 		f.reply(w, http.StatusOK, gitlabFixtureRunner())
 	case parts[0] == "projects" && len(parts) >= 2 && projects[parts[1]] != "":
@@ -372,7 +384,17 @@ func (f *gitlabFixture) serveProject(w http.ResponseWriter, r *http.Request, id,
 		"pipelines": gitlabStateFiltered(slices.DeleteFunc(slices.Clone(pipelines), func(p map[string]any) bool {
 			return (p["source"] == "parent_pipeline") != (q.Get("source") == "parent_pipeline") || q.Has("ref") && p["ref"] != q.Get("ref")
 		}), q),
-		"environments": {{"id": float64(1), "name": "production"}, {"id": float64(2), "name": "staging"}},
+		"environments": {{"id": float64(1), "name": "production", "tier": "production"}, {"id": float64(2), "name": "staging", "tier": "staging"}},
+		// The project's own protected environments: acme/api's production
+		// takes a Maintainer's approval.
+		"protected_environments": {},
+	}
+	if id == "1" {
+		lists["protected_environments"] = []map[string]any{{
+			"name": "production", "required_approval_count": float64(0),
+			"deploy_access_levels": []any{map[string]any{"id": float64(12), "access_level": float64(40), "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "group_inheritance_type": float64(0)}},
+			"approval_rules":       []any{map[string]any{"id": float64(38), "access_level": float64(40), "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "required_approvals": float64(1), "group_inheritance_type": float64(0)}},
+		}}
 	}
 	switch {
 	case rest == "issues" && id == "2":

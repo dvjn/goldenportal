@@ -46,7 +46,8 @@ func (c *GitLabConfig) Receive(ctx context.Context, req Request, authenticated b
 	named := objectOf(payload, "project")
 	fullPath, _ := named["path_with_namespace"].(string)
 	wanted := func(r gitlabRef) bool { return !slices.Contains(req.Resources, r.resource) }
-	if idOf(named["id"]) == "" || !c.selects(fullPath) || len(slices.DeleteFunc(gitlabEventRefs(payload, named), wanted)) == 0 {
+	protection := req.Extras.Reads(gitlabEnvironments, gitlabProtection)
+	if idOf(named["id"]) == "" || !c.selects(fullPath) || len(slices.DeleteFunc(gitlabEventRefs(payload, named, protection), wanted)) == 0 {
 		return nil, nil
 	}
 
@@ -72,7 +73,7 @@ func (c *GitLabConfig) Receive(ctx context.Context, req Request, authenticated b
 	case !strings.EqualFold(now, fullPath), c.ExcludeArchived && project["archived"] == true:
 		return nil, nil
 	}
-	refs := slices.DeleteFunc(gitlabEventRefs(payload, gitlabProjectShape(project)), wanted)
+	refs := slices.DeleteFunc(gitlabEventRefs(payload, gitlabProjectShape(project), protection), wanted)
 	readAt := clock.take()
 	for i := range refs {
 		if refs[i].resource == gitlabProjects {
@@ -111,8 +112,9 @@ func gitlabFetchListed(path, query string) func(context.Context, *gitlabClient) 
 // read on its own, which its list doesn't have.
 var gitlabApprovalFields = []string{"approval_summary", "approvals", "pending_approval_count"}
 
-// gitlabEventRefs are what an event is about, in project.
-func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
+// gitlabEventRefs are what an event is about, in project, with
+// environments' protection when protection.
+func gitlabEventRefs(payload, project map[string]any, protection bool) []gitlabRef {
 	fullPath, _ := project["path_with_namespace"].(string)
 	base := "projects/" + idOf(project["id"]) + "/"
 	parent := map[string]any{"project": fullPath}
@@ -204,14 +206,26 @@ func gitlabEventRefs(payload, project map[string]any) []gitlabRef {
 			return d, nil
 		}}}
 		// A deployment that finished may be what's deployed to its
-		// environment, which the environment's item carries.
+		// environment, which the environment's item carries, with its
+		// protection when that's read, as a sync reads it.
 		if environment, _ := payload["environment"].(string); environment != "" {
 			refs = append(refs, gitlabRef{resource: gitlabEnvironments, scope: scope, fetch: func(ctx context.Context, client *gitlabClient) (map[string]any, error) {
 				e, err := gitlabFetchListed(base+"environments", url.Values{"name": {environment}}.Encode())(ctx, client)
 				if err != nil {
 					return nil, err
 				}
-				return e, gitlabWithLastDeployment(ctx, client, base, fullPath, e)
+				if err := gitlabWithLastDeployment(ctx, client, base, fullPath, e); err != nil {
+					return e, err
+				}
+				if !protection {
+					return e, nil
+				}
+				protections, err := newGitLabProtectionGroups().protections(ctx, client, base, project)
+				if err != nil {
+					return e, err
+				}
+				e[gitlabProtection] = protections.of(e)
+				return e, nil
 			}})
 		}
 		return refs

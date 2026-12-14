@@ -573,6 +573,7 @@ func (g *gitlab) routes(mux *http.ServeMux) {
 		"GET /groups/{group}/descendant_groups":             g.descendants,
 		"GET /groups/{group}/projects":                      g.groupProjects,
 		"GET /groups/{group}/members/all/{user}":            g.owner,
+		"GET /groups/{group}/protected_environments":        g.groupProtectedEnvironments,
 		"GET /runners/{id}":                                 g.runner,
 		"GET /projects/{project}":                           g.project(func(w http.ResponseWriter, _ *http.Request, p *gitlabProject) { reply(w, http.StatusOK, p.obj) }),
 		"GET /projects/{project}/members/all/{user}":        g.owner,
@@ -583,6 +584,8 @@ func (g *gitlab) routes(mux *http.ServeMux) {
 		"GET /projects/{project}/pipelines/{id}/jobs":       g.project(g.pipelineJobs),
 		"GET /projects/{project}/deployments":               g.project(g.deploymentList),
 		"GET /projects/{project}/deployments/{id}":          g.project(g.deployment),
+		"GET /projects/{project}/protected_environments":    g.list(protectedEnvironments),
+		"GET /projects/{project}/environments":              g.project(g.environments),
 		"GET /projects/{project}/ci/lint":                   g.project(g.lint),
 		"GET /projects/{project}/repository/tree":           g.project(g.tree),
 		"GET /projects/{project}/hooks":                     g.list(g.hookObjects),
@@ -946,6 +949,58 @@ func (g *gitlab) deployment(w http.ResponseWriter, r *http.Request, p *gitlabPro
 		return
 	}
 	gitlabNotFound(w, "Deployment")
+}
+
+// protectedEnvironments are a project's protected environments, as
+// GitLab's paid tiers give them: production, whose deployments take a
+// Maintainer's approval, as deployment says.
+func protectedEnvironments(*gitlabProject) []map[string]any {
+	return []map[string]any{{
+		"name": "production", "required_approval_count": 0,
+		"deploy_access_levels": []any{map[string]any{
+			"id": 1, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "group_inheritance_type": 0,
+		}},
+		"approval_rules": []any{map[string]any{
+			"id": 1, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "required_approvals": 1,
+			"group_inheritance_type": 0,
+		}},
+	}}
+}
+
+// environments are where a project deploys to, by name when asked.
+func (g *gitlab) environments(w http.ResponseWriter, r *http.Request, p *gitlabProject) {
+	var out []map[string]any
+	for i, name := range []string{"production", "staging"} {
+		if q := r.URL.Query().Get("name"); q != "" && q != name {
+			continue
+		}
+		out = append(out, map[string]any{
+			"id": p.id()*10 + i, "name": name, "slug": name, "tier": name, "state": "available",
+			"external_url": "https://" + name + ".example.com/" + p.obj["name"].(string),
+		})
+	}
+	g.page(w, r, out)
+}
+
+// groupProtectedEnvironments are a group's protected environments, by
+// deployment tier: the top group lets only Maintainers deploy to production
+// anywhere beneath it.
+func (g *gitlab) groupProtectedEnvironments(w http.ResponseWriter, r *http.Request) {
+	group := g.findGroup(r.PathValue("group"))
+	if group == nil {
+		gitlabNotFound(w, "Group")
+		return
+	}
+	out := []map[string]any{}
+	if group["parent_id"] == nil {
+		out = append(out, map[string]any{
+			"name": "production", "required_approval_count": 0, "approval_rules": []any{},
+			"deploy_access_levels": []any{map[string]any{
+				"id": 2, "access_level": 40, "access_level_description": "Maintainers", "user_id": nil, "group_id": nil, "group_inheritance_type": 0,
+			}},
+		})
+	}
+	g.page(w, r, out)
 }
 
 // one answers the object of objects whose ID the path has.

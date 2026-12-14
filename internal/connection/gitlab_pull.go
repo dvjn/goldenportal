@@ -92,7 +92,11 @@ type gitlabPull struct {
 	// listedAt is when GitLab listed each project, by ID.
 	listedAt map[string]time.Time
 	groups   *gitlabMergeGroups
-	runners  *gitlabRunnerSightings
+	// protections are each group's protected environments, and refused
+	// the projects whose own GitLab refused.
+	protections *gitlabProtectionGroups
+	refused     []string
+	runners     *gitlabRunnerSightings
 }
 
 // Pull reads each resource asked for. Groups come first, then the
@@ -107,7 +111,7 @@ func (c *GitLabConfig) Pull(ctx context.Context, _ configdoc.DB, p PullRequest,
 	emit func(resource string, items []Item) error,
 ) (Report, error) {
 	pull := &gitlabPull{
-		pullRun: newPullRun(p.Resources, emit), config: c, request: p, warn: p.Warn, groups: newGitLabMergeGroups(),
+		pullRun: newPullRun(p.Resources, emit), config: c, request: p, warn: p.Warn, groups: newGitLabMergeGroups(), protections: newGitLabProtectionGroups(),
 		listedAt: map[string]time.Time{}, runners: newGitLabRunnerSightings(),
 	}
 	client, err := newGitLabClient(c)
@@ -120,6 +124,16 @@ func (c *GitLabConfig) Pull(ctx context.Context, _ configdoc.DB, p PullRequest,
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookTimeout)
 	defer cancel()
 	ensureGitLabWebhooks(hookCtx, client, pull.projects, p.IngestURL, p.WebhookSecret, p.Resources, pull.warn)
+	if len(pull.refused) > 0 {
+		slices.Sort(pull.refused)
+		pull.warn("GitLab refused the protected environments of " + sentenceList(pull.refused) + ", which take " + gitlabProtectionNeeds +
+			", so their environments' _protection is null.")
+	}
+	if refused := pull.protections.refused; len(refused) > 0 {
+		slices.Sort(refused)
+		pull.warn("GitLab refused the protected environments of the groups " + sentenceList(refused) + ", which take the role that manages them there, " +
+			"so every environment beneath them has a null _protection.")
+	}
 	scopes := make([]string, len(pull.projects))
 	for i, project := range pull.projects {
 		scopes[i] = idOf(project["id"])
@@ -871,13 +885,31 @@ func (p *gitlabPull) pullProject(ctx context.Context, project map[string]any) (e
 			})
 		}},
 		{[]string{gitlabEnvironments}, func(ctx context.Context) error {
+			var protections *gitlabProtections
+			var protectedAt time.Time
+			if p.request.Extras.Reads(gitlabEnvironments, gitlabProtection) {
+				protectionsCtx, clock := withSourceClock(ctx)
+				var err error
+				if protections, err = p.protections.protections(protectionsCtx, p.client, base, project); err != nil {
+					return err
+				}
+				protectedAt = clock.take()
+				if protections.refused {
+					p.mu.Lock()
+					p.refused = append(p.refused, fullPath)
+					p.mu.Unlock()
+				}
+			}
 			return p.read(ctx, listing{path: base + "environments"}, func(environments []map[string]any, at time.Time) error {
 				for _, environment := range environments {
 					if err := gitlabWithLastDeployment(ctx, p.client, base, fullPath, environment); err != nil {
 						return err
 					}
+					if protections != nil {
+						environment[gitlabProtection] = protections.of(environment)
+					}
 				}
-				return page(gitlabEnvironments, nil)(environments, at)
+				return page(gitlabEnvironments, nil)(environments, earliest(at, protectedAt))
 			})
 		}},
 	}
@@ -898,19 +930,24 @@ func (p *gitlabPull) step(ctx context.Context, resources []string, fullPath, sco
 	ctx, span := telemetry.Start(ctx, "read "+resources[0], telemetry.Resource.String(resources[0]))
 	err := run(ctx)
 	if apiGone(err) {
-		err = p.unlessGone(ctx, base, err)
+		err = gitlabUnlessGone(ctx, p.client, base, err)
 	}
 	telemetry.End(span, err)
 
 	return p.fail(ctx, resources, fullPath, scope, err)
 }
 
-// unlessGone is err, a 404 on part of a project, unless the project is gone
-// since it was listed, which has nothing more to read.
-func (p *gitlabPull) unlessGone(ctx context.Context, base string, err error) error {
+// gitlabUnlessGone is err, a 404 on part of a project, unless the project
+// is gone since it was listed, which has nothing more to read, or the
+// failure to read the project again, which says nothing either way.
+func gitlabUnlessGone(ctx context.Context, client *gitlabClient, base string, err error) error {
 	var project map[string]any
-	if _, again := p.client.get(ctx, strings.TrimSuffix(base, "/"), &project); apiGone(again) {
+	_, again := client.get(ctx, strings.TrimSuffix(base, "/"), &project)
+	switch {
+	case apiGone(again):
 		return nil
+	case again != nil:
+		return again
 	}
 
 	return err
