@@ -26,14 +26,14 @@ import (
 const (
 	apiPerPage   = 100
 	apiRedirects = 5
+)
+
+var (
 	// apiConcurrency is how many requests may be in flight with one
 	// credential: enough for a burst of webhook events to each read its
 	// object within the seconds the system waits, and few enough to stay
 	// clear of the limits it sets on bursts.
 	apiConcurrency = 4
-)
-
-var (
 	// apiMaxWait is the longest a sync waits out a rate limit. Anything
 	// longer fails what's left, and a later sync carries on.
 	apiMaxWait  = time.Minute
