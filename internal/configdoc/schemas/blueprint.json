@@ -266,7 +266,7 @@
               "state": ".state",
               "url": ".external_url",
               "version": "._lastDeployment.sha[0:8]",
-              "deployedAt": "._lastDeployment.finished_at"
+              "deployedAt": "._lastDeployment.deployable.finished_at // ._lastDeployment.updated_at"
             }
           }
         },
