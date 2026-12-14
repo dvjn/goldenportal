@@ -8,11 +8,6 @@ import { formatAbsolute, formatLocalDate } from "@/lib/format";
 import { acmeConfig, ada, fail, ok, stubApi } from "@/test/api";
 import { createTestQueryClient, renderRoute } from "@/test/render";
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/lib/api")>();
-  return { ...original, api: original.createApi("http://localhost/api/web") };
-});
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -346,9 +341,7 @@ describe("dashboards and page tabs", () => {
     });
     renderRoute("/");
 
-    expect(
-      await screen.findByText("Can't connect", undefined, { timeout: 5000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Can't connect")).toBeInTheDocument();
     expect(screen.getAllByText("Can't connect")).toHaveLength(1);
     expect(screen.queryByText(/localhost/)).not.toBeInTheDocument();
 

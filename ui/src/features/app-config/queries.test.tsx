@@ -5,11 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createTestQueryClient } from "@/test/render";
 import { configQueryOptions, useConfig } from "./queries";
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const { createApi } = await importOriginal<typeof import("@/lib/api")>();
-  return { api: createApi("http://localhost/api/web") };
-});
-
 function stubFetch(respond: () => Response) {
   const fetchMock = vi.fn(async (_request: Request) => respond());
   vi.stubGlobal("fetch", fetchMock);

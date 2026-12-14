@@ -6,11 +6,6 @@ import type { EntityResult, Scorecard, ScorecardSpec, Summary } from "@/features
 import { acmeConfig, ada, fail, ok, stubApi } from "@/test/api";
 import { createTestQueryClient, renderRoute } from "@/test/render";
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/lib/api")>();
-  return { ...original, api: original.createApi("http://localhost/api/web") };
-});
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -188,9 +183,7 @@ describe("a scorecard in the catalog", () => {
     await user.click(await screen.findByRole("tab", { name: "Readiness" }));
     expect(await screen.findByText("Evaluating")).toBeInTheDocument();
     const before = results;
-    await waitFor(() => expect(screen.queryByText("Evaluating")).not.toBeInTheDocument(), {
-      timeout: 5000,
-    });
+    await waitFor(() => expect(screen.queryByText("Evaluating")).not.toBeInTheDocument());
     await waitFor(() => expect(results).toBeGreaterThan(before));
   });
 
