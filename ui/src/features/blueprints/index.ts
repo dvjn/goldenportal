@@ -17,6 +17,7 @@ export {
   rollupOp,
   type Source,
   type SourceProperty,
+  sourceTiming,
   type Usage,
   type UsedSource,
   type Writer,

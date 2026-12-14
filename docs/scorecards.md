@@ -120,7 +120,7 @@ criteria:
 ## When It Runs
 
 - Shortly after publishing the scorecard or its blueprint.
-- Shortly after the rollups its checks read change.
+- Shortly after the rollups, and computed properties reading them, that its checks read change.
 - Periodically, hourly by default.
 - On demand: **(scorecard) › Evaluate Now**.
 

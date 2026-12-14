@@ -39,6 +39,7 @@ import {
   type Property,
   propertySource,
   type Retention,
+  sourceTiming,
   type Usage,
   usageQueryOptions,
 } from "@/features/blueprints";
@@ -204,6 +205,7 @@ function Source({ property }: Readonly<{ property: Property }>) {
   const source = sources[propertySource(property)];
   const detail =
     property.lookup ?? property.compute ?? (property.rollup && describeRollup(property.rollup));
+  const timing = sourceTiming(property);
 
   return (
     <div className="grid gap-1">
@@ -211,6 +213,7 @@ function Source({ property }: Readonly<{ property: Property }>) {
         <source.icon className="size-3.5 text-muted-foreground" aria-hidden />
         {source.label}
       </span>
+      {timing && <span className="text-xs text-muted-foreground">{timing}</span>}
       {detail && (
         <TooltipProvider>
           <Tooltip>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { describeRollup, propertySource, rollupOp } from "./api";
+import { describeRollup, propertySource, rollupOp, sourceTiming } from "./api";
 
 describe("rollups", () => {
   it("says what each op works out", () => {
@@ -30,5 +30,18 @@ describe("rollups", () => {
         rollup: { query: { blueprint: "tag" } },
       }),
     ).toBe("rollup");
+  });
+});
+
+describe("computes", () => {
+  it("says when one is worked out after each sync", () => {
+    const compute = {
+      identifier: "n",
+      title: "N",
+      type: "boolean" as const,
+      compute: ".c != null",
+    };
+    expect(sourceTiming({ ...compute, afterSync: true })).toBe("Worked out after each sync");
+    expect(sourceTiming(compute)).toBeUndefined();
   });
 });

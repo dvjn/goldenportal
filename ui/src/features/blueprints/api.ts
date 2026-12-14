@@ -31,6 +31,9 @@ export type Property = {
   many?: boolean;
   lookup?: string;
   compute?: string;
+  // afterSync marks a compute reading a rollup or lookup, worked out after
+  // each sync rather than as entities are written.
+  afterSync?: boolean;
   // scorecard names the scorecard whose result a scorecard property holds.
   scorecard?: string;
   rollup?: Rollup;
@@ -208,6 +211,12 @@ export async function getUsage(identifier: string): Promise<Usage> {
       .get(`blueprints/${encodeURIComponent(identifier)}/usage`)
       .json<ApiDataResponse<Usage>>()
   ).data;
+}
+
+// sourceTiming says when a property's value is worked out, where that
+// isn't as its entity is written or read.
+export function sourceTiming(property: Property) {
+  return property.compute && property.afterSync ? "Worked out after each sync" : undefined;
 }
 
 // propertySource says where a property's value comes from.

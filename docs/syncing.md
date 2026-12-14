@@ -21,7 +21,7 @@ Most syncs read only what changed since the last one, so they stay quick. They u
 
 Now and then, a complete sync reads everything and also removes entities whose objects are gone. `complete` sets how often. The first sync, and the first after you change a source or the connection, are always complete.
 
-After each sync or push that changes entities, the [rollups](blueprints.md#rollups) that read them refresh.
+After each sync or push that changes entities, the [rollups](blueprints.md#rollups) that read them refresh, with the computed properties reading rollups or lookups.
 
 ## Systems Without a Connector
 
@@ -119,6 +119,7 @@ retention:
 
 - Rows whose `by` is older than `keep` are deleted daily.
 - The blueprint's sources need `mode: upsert`, so complete syncs leave the old rows to retention.
+- Rules compare the row's own stored and computed properties. A computed property reading a rollup or lookup is worked out after each sync, so rules can't use it.
 
 ## Troubleshooting
 

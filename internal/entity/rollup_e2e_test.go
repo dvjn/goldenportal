@@ -519,7 +519,7 @@ spec:
 	}{
 		{
 			"team last", "repository", repository, team, "spec",
-			"rollups can't read each other in a loop, and publishing this closes one: " + loop,
+			closedLoopMessage + loop,
 		},
 		{
 			"repository last", "team", team, repository, "spec.properties.teamsLabelled.rollup",

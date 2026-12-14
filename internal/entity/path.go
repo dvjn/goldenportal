@@ -285,10 +285,10 @@ func propertyField(alias string, prop blueprint.Property, retainedBy bool) field
 	switch {
 	case prop.IsRelation():
 		fld.jsonb, fld.many, fld.kind, fld.relation = alias+".relations", prop.Many, "relation", prop.Relation
-	case prop.Compute != "":
-		fld.jsonb, fld.many = alias+".computed", prop.Type == "array"
 	case prop.Refreshed():
 		fld.jsonb, fld.many = alias+".derived", prop.Type == "array"
+	case prop.Compute != "":
+		fld.jsonb, fld.many = alias+".computed", prop.Type == "array"
 	default:
 		fld.jsonb, fld.many = alias+".properties", prop.Type == "array"
 	}

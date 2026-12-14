@@ -38,6 +38,7 @@ spec:
 	countedRepositoryYAML = repositoryYAML + `    versionCount:
       rollup:
         query: {blueprint: tag, filter: {property: project, op: eq, value: $entity}}
+    versioned: {type: boolean, compute: '.versionCount > 0'}
 `
 	versionedYAML = `kind: Scorecard
 metadata: {identifier: versioned, title: Versioned}
@@ -47,12 +48,14 @@ spec:
     - name: bronze
       criteria:
         hasVersion: {check: {property: versionCount, op: gt, value: 0}}
+        versioned: {check: {property: versioned, op: eq, value: true}}
 `
 )
 
 // TestRollupsWiredAsTheServerWiresThem checks, through the hooks the
 // server registers, that publishing a rollup fills it in, and a refresh
-// that changes it evaluates the scorecards grading its blueprint.
+// that changes it, and a compute reading it, evaluates the scorecards
+// grading its blueprint, whose checks read both.
 func TestRollupsWiredAsTheServerWiresThem(t *testing.T) {
 	db := pgtest.New(t)
 	routes := httpxtest.New()
@@ -74,7 +77,10 @@ func TestRollupsWiredAsTheServerWiresThem(t *testing.T) {
 	}
 
 	publish(t, ctx, "blueprints", "repository", countedRepositoryYAML)
-	waitFor(t, "api's versionCount filled in by the publish", func() bool { return derived(t, db, "api")["versionCount"] == 1.0 })
+	waitFor(t, "api's versionCount filled in by the publish", func() bool {
+		values := derived(t, db, "api")
+		return values["versionCount"] == 1.0 && values["versioned"] == true
+	})
 
 	publish(t, ctx, "scorecards", "versioned", versionedYAML)
 	waitFor(t, "web evaluated without a version", func() bool { tier, ok := tierOf(t, db, "web"); return ok && tier == "" })

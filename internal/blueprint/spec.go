@@ -37,6 +37,9 @@ type Spec struct {
 	Retention *Retention `json:"retention,omitempty"`
 	// Sources are where its entities come from.
 	Sources []Source `json:"sources"`
+	// written is the computes worked out as entities are written, in the
+	// order they're worked out in, which Parse works out once.
+	written []ComputeStep
 }
 
 // Page is the tabs a blueprint adds to one of its pages, and the queries
@@ -89,7 +92,14 @@ type Property struct {
 	// Rollup works the value out from related entities.
 	Rollup  *Rollup  `json:"rollup,omitempty"`
 	Display *Display `json:"display,omitempty"`
-	line    int
+	// AfterSync marks a compute reading a rollup or lookup, directly or
+	// through another compute, which is worked out after each sync rather
+	// than as entities are written. Parse sets it once it has read every
+	// property.
+	AfterSync bool `json:"afterSync,omitempty"`
+	line      int
+	// reads are the fields a compute reads by name.
+	reads []string
 }
 
 // Derived reports whether the portal works the value out, so connections can't write it.
@@ -98,8 +108,9 @@ func (p Property) Derived() bool {
 }
 
 // Refreshed reports whether the portal works the value out from other
-// entities and stores it apart, refreshing it after each change to them.
-func (p Property) Refreshed() bool { return p.Rollup != nil }
+// entities and stores it apart, refreshing it after each change to them:
+// a rollup, or a compute reading one or a lookup.
+func (p Property) Refreshed() bool { return p.Rollup != nil || p.AfterSync }
 
 func (p Property) IsRelation() bool { return p.Relation != "" }
 
@@ -197,6 +208,8 @@ func Parse(source string) (Spec, []Issue) {
 		p.Each(fields["properties"], "spec.properties", func(id string, key, value *yaml.Node) {
 			spec.Properties = append(spec.Properties, p.property(id, "spec.properties."+id, key, value))
 		})
+		markAfterSync(spec)
+		spec.written = spec.computeOrder(false)
 		spec.Catalog = p.page(fields["catalog"], "spec.catalog", widget.Scope{Blueprint: spec.Identifier}, CatalogTabs)
 		if spec.Catalog != nil {
 			spec.Catalog.Columns = p.columns(fields["catalog"], spec)
@@ -220,8 +233,8 @@ func Parse(source string) (Spec, []Issue) {
 		}
 	}
 	p.checkNames(spec)
+	p.checkComputeLoops(spec)
 	p.checkRollups(spec)
-	p.checkComputesOfRollups(spec)
 
 	return spec, p.Issues
 }
@@ -447,6 +460,8 @@ func (p *parser) derived(prop Property, path string, key *yaml.Node, fields map[
 			p.Errorf(n, path+".compute", "add a jq expression, such as .stars > 100")
 		} else if err := CompileExpression(prop.Compute); err != nil {
 			p.Errorf(n, path+".compute", "compute is not valid jq: %v", err)
+		} else {
+			prop.reads = expressionFields(prop.Compute)
 		}
 	}
 	prop.Type = p.Text(fields["type"], path+".type")
@@ -569,6 +584,28 @@ func CompileExpression(expression string) error {
 }
 
 const compiledMax = 4096
+
+// expressionFields lists the fields a jq expression that compiles reads by
+// name, kept by expression as CompileExpression keeps whether it compiles.
+func expressionFields(expression string) []string {
+	if v, ok := fieldsByExpression.Load(expression); ok {
+		names, _ := v.([]string)
+		return names
+	}
+	names, _ := jq.Fields(expression)
+	if fieldsByExpressionCount.Add(1) > compiledMax {
+		fieldsByExpression.Clear()
+		fieldsByExpressionCount.Store(1)
+	}
+	fieldsByExpression.Store(expression, names)
+
+	return names
+}
+
+var (
+	fieldsByExpression      sync.Map
+	fieldsByExpressionCount atomic.Int64
+)
 
 var (
 	compiled      sync.Map

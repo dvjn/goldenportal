@@ -2,6 +2,7 @@ package jq
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,5 +67,32 @@ func TestAll(t *testing.T) {
 	out, err := mustCompile(t, ".[]").All(context.Background(), DefaultTimeout, []any{1, "a"})
 	if err != nil || len(out) != 2 || out[0] != float64(1) || out[1] != "a" {
 		t.Fatalf("got %v %v", out, err)
+	}
+}
+
+func TestFields(t *testing.T) {
+	for expression, want := range map[string][]string{
+		`.a`:                                   {"a"},
+		`."b" and .["c"]`:                      {"b", "c"},
+		`{d, "e", f: .g}`:                      {"d", "e", "g"},
+		`.h.i | .[0] | .j?`:                    {"h", "j"},
+		`"k" + "l"`:                            nil,
+		`.[$x] , ."m\(1)" , .[.n]`:             {"n"},
+		`. as $o | $o.p`:                       nil,
+		`if .q then [.r[] | .s] else {$t} end`: {"q", "r", "s"},
+		`def f: .u; f`:                         {"u"},
+		`. as {$v} | $v`:                       {"v"},
+		`. as {w: $x, "y": [$z]} | $x`:         {"w", "y"},
+		`. as {$a: {b: $c}} | $c`:              {"a", "b"},
+		`. as {d: $e} ?// [$e] | $e`:           {"d"},
+		`. as {("f" + "g"): $h} | $h`:          nil,
+	} {
+		got, err := Fields(expression)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("Fields(%s) = %v (%v), want %v", expression, got, err, want)
+		}
+	}
+	if _, err := Fields(".a |"); err == nil {
+		t.Error("Fields of jq that doesn't parse: no error")
 	}
 }

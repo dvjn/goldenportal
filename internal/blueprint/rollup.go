@@ -2,7 +2,6 @@ package blueprint
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -184,6 +183,8 @@ func (p *parser) checkRollups(spec Spec) {
 			case slices.Contains(BuiltIns, name):
 			case !ok:
 				message = fmt.Sprintf("unknown variable $entity.%s; %s has no property %q", name, spec.Identifier, name)
+			case target.Compute != "" && target.Refreshed():
+				message = fmt.Sprintf("$entity.%s reads a rollup or a lookup, so it's worked out after each sync, and a rollup can't compare with it", name)
 			case target.Refreshed():
 				message = fmt.Sprintf("$entity.%s is a rollup too, which a rollup can't compare with", name)
 			}
@@ -192,30 +193,4 @@ func (p *parser) checkRollups(spec Spec) {
 			}
 		}
 	}
-}
-
-// checkComputesOfRollups warns of a computed property naming a rollup:
-// computed properties are worked out as entities are written, before
-// their rollups are, so it reads empty. A name counts as a whole token,
-// as in .latestReleaseAt but not .latestReleaseAtUTC.
-func (p *parser) checkComputesOfRollups(spec Spec) {
-	for _, prop := range spec.Properties {
-		if prop.Compute == "" {
-			continue
-		}
-		for _, rollup := range spec.Properties {
-			if rollup.Refreshed() && namesToken(prop.Compute, rollup.ID) {
-				p.Issues = append(p.Issues, Issue{
-					Severity: SeverityWarning, Path: "spec.properties." + prop.ID + ".compute", Line: prop.line,
-					Message: fmt.Sprintf("reads rollup %s, which computed properties can't see yet: it reads empty", rollup.ID),
-				})
-			}
-		}
-	}
-}
-
-// namesToken reports whether name appears in expression as a whole
-// token, not as part of a longer name or a $variable.
-func namesToken(expression, name string) bool {
-	return regexp.MustCompile(`(^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `([^A-Za-z0-9_]|$)`).MatchString(expression)
 }

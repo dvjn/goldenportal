@@ -1,6 +1,8 @@
 package blueprint
 
 import (
+	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -172,28 +174,228 @@ func TestDiffRollups(t *testing.T) {
 	}
 }
 
-// TestComputesNamingRollupsWarn checks a computed property naming a
-// rollup, as a whole token, is a warning on it naming the rollup, and
-// longer names or variables that only start with it aren't.
-func TestComputesNamingRollupsWarn(t *testing.T) {
-	spec, issues := Parse(`kind: Blueprint
+// computesYAML has computed properties beside the worked examples' rollups:
+// some read a rollup or a lookup, so they're worked out at each refresh,
+// and the rest at each write.
+const computesYAML = repositoryYAML + `    ownerChannel: {lookup: owner.slackChannel}
+    shipping: {type: boolean, compute: '.releaseLabel == "SHIPS"'}
+    releaseLabel: {type: string, compute: '.releaseState | ascii_upcase'}
+    releaseState:
+      type: string
+      compute: 'if .latestReleaseAt == null then "never" elif .latestReleaseShipsArtifact then "ships" else "no-artifact" end'
+    reachable:
+      type: boolean
+      compute: '.ownerChannel != null'
+    quoted: {type: boolean, compute: '.["versionCount"] > 0'}
+    topicCount: {type: integer, compute: '.topics | length'}
+    lookalike: {type: boolean, compute: '.ownerChannelName != null or .title == "versionCount" or .["sonar" + "Coverage"] != null'}
+`
+
+func TestComputesReadingRollupsAndLookups(t *testing.T) {
+	spec := mustParse(t, strings.Replace(computesYAML, "  catalog:\n    columns: [owner, latestReleaseAt]\n", "", 1))
+	for id, want := range map[string][]string{
+		"releaseState": {"latestReleaseAt", "latestReleaseShipsArtifact"},
+		"releaseLabel": {"releaseState"},
+		"shipping":     {"releaseLabel"},
+		"reachable":    {"ownerChannel"},
+		"quoted":       {"versionCount"},
+		"topicCount":   nil,
+		"lookalike":    nil,
+	} {
+		prop, _ := spec.Property(id)
+		if got := spec.RefreshedInputs(prop); !slices.Equal(got, want) {
+			t.Errorf("%s reads %v, want %v", id, got, want)
+		}
+		if prop.Refreshed() != (want != nil) || !prop.Derived() {
+			t.Errorf("%s refreshed %t, want %t", id, prop.Refreshed(), want != nil)
+		}
+	}
+
+	entity := Entity{Identifier: "api", Title: "API", Properties: map[string]any{"topics": []any{"go"}}, Relations: map[string]any{"owner": "platform"}}
+	values, problems := spec.Compute(t.Context(), entity)
+	if !reflect.DeepEqual(values, map[string]any{"topicCount": 1.0, "lookalike": false}) || len(problems) > 0 {
+		t.Errorf("at write: %v %v, want only what reads neither a rollup nor a lookup", values, problems)
+	}
+	values, problems = spec.ComputeRefreshed(t.Context(), entity, map[string]any{
+		"topicCount": 1.0, "latestReleaseAt": "2026-12-01T00:00:00Z", "latestReleaseShipsArtifact": true, "versionCount": 0.0,
+	}, map[string]any{"ownerChannel": "#platform"}, spec.RefreshOrder())
+	if !reflect.DeepEqual(values, map[string]any{
+		"releaseState": "ships", "releaseLabel": "SHIPS", "shipping": true, "reachable": true, "quoted": false,
+	}) || len(problems) > 0 {
+		t.Errorf("at refresh: %v %v", values, problems)
+	}
+	values, _ = spec.ComputeRefreshed(t.Context(), entity, nil, nil, spec.RefreshOrder())
+	if !reflect.DeepEqual(values, map[string]any{
+		"releaseState": "never", "releaseLabel": "NEVER", "shipping": false, "reachable": false, "quoted": false,
+	}) {
+		t.Errorf("at refresh with nothing rolled up or looked up: %v", values)
+	}
+}
+
+func TestComputesReadingRollupsRefused(t *testing.T) {
+	for _, test := range []struct{ name, extra, want string }{
+		{"retention", `    createdOn: {type: string, format: date-time}
+  retention:
+    by: createdOn
+    keep: 30d
+    rules:
+      - filter: {property: reachable, op: eq, value: true}
+        keep: 90d
+`, "reachable reads a rollup or a lookup, so it's worked out after each sync, and a retention rule can't compare it"},
+		{"$entity", `    recent: {rollup: {query: {blueprint: release, filter: {property: reachable, op: eq, value: $entity.reachable}}}}
+`, "$entity.reachable reads a rollup or a lookup, so it's worked out after each sync, and a rollup can't compare with it"},
+	} {
+		_, issues := Parse(`kind: Blueprint
 metadata: {identifier: repository, title: Repository}
 spec:
   properties:
-    latestReleaseAtUTC: {type: string}
-    latestReleaseAt: {type: string, format: date-time, rollup: {query: {blueprint: release}, max: releasedAt}}
-    releaseState: {type: string, compute: 'if .latestReleaseAt == null then "never" else "released" end'}
-    shifted: {type: string, compute: .latestReleaseAtUTC}
-    bound: {type: string, compute: '. as $latestReleaseAt | .title'}
+    owner: {relation: team}
+    ownerChannel: {lookup: owner.slackChannel}
+    reachable: {type: boolean, compute: '.ownerChannel != null'}
+` + test.extra)
+		if !slices.ContainsFunc(issues, func(i Issue) bool { return i.Severity == SeverityError && strings.Contains(i.Message, test.want) }) {
+			t.Errorf("%s: issues %+v, want one saying %q", test.name, issues, test.want)
+		}
+	}
+}
+
+// TestComputationsSayWhenWorkedOut checks a compute whose expression stays
+// the same while a property it names comes to be a lookup counts as
+// changed, so publishing recomputes what writes stored and drops its old
+// value, though no property was removed.
+func TestComputationsSayWhenWorkedOut(t *testing.T) {
+	source := `kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    owner: {relation: team}
+    reachable: {type: boolean, compute: '.channel != null'}
+`
+	before := mustParse(t, source)
+	after := mustParse(t, source+"    channel: {lookup: owner.slackChannel}\n")
+	was, _ := before.Property("reachable")
+	now, _ := after.Property("reachable")
+	if was.Compute != now.Compute || was.Refreshed() || !now.Refreshed() {
+		t.Fatalf("reachable at refresh: %t then %t", was.Refreshed(), now.Refreshed())
+	}
+	if reflect.DeepEqual(before.computations(), after.computations()) {
+		t.Errorf("computations %v and %v, want them to differ", before.computations(), after.computations())
+	}
+}
+
+func TestComputesReadComputes(t *testing.T) {
+	spec := mustParse(t, `kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    topics: {type: array}
+    tagged: {type: boolean, compute: '.topicCount > 0'}
+    topicCount: {type: integer, compute: '.topics | length'}
 `)
-	if len(spec.Properties) != 5 || HasErrors(issues) {
-		t.Fatalf("issues = %+v, want warnings only", issues)
+	values, problems := spec.Compute(t.Context(), Entity{Identifier: "api", Properties: map[string]any{"topics": []any{"go"}}})
+	if !reflect.DeepEqual(values, map[string]any{"topicCount": 1.0, "tagged": true}) || len(problems) > 0 {
+		t.Errorf("at write: %v %v, want tagged worked out after the topicCount it reads", values, problems)
 	}
-	want := Issue{
-		Severity: SeverityWarning, Path: "spec.properties.releaseState.compute", Line: 7,
-		Message: "reads rollup latestReleaseAt, which computed properties can't see yet: it reads empty",
+
+	_, issues := Parse(`kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    a: {type: integer, compute: '.c + 1'}
+    b: {type: integer, compute: '.a + 1'}
+    c: {type: integer, compute: '.b + 1'}
+    d: {type: integer, compute: '.d // 0'}
+`)
+	want := "computed properties can't read each other in a loop, and this one reads itself: a reads c reads b reads a"
+	if len(issues) != 1 || issues[0].Message != want || issues[0].Path != "spec.properties.a.compute" {
+		t.Errorf("issues %+v, want one saying %q", issues, want)
 	}
-	if len(issues) != 1 || issues[0] != want {
-		t.Errorf("issues = %+v, want only %+v", issues, want)
+}
+
+func TestDiffComputeTiming(t *testing.T) {
+	source := `kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    owner: {relation: team}
+    reachable: {type: boolean, compute: '.channel != null'}
+`
+	written := mustParse(t, source)
+	afterSync := mustParse(t, source+"    channel: {lookup: owner.slackChannel}\n")
+	find := func(changes []Change) Change {
+		for _, c := range changes {
+			if c.ID == "reachable" {
+				return c
+			}
+		}
+		return Change{}
+	}
+	if c := find(Diff(written, afterSync)); c.Change != ChangeChanged || c.Detail != "is now worked out after each sync, as it reads a rollup or lookup" {
+		t.Errorf("to after each sync: %+v", c)
+	}
+	if c := find(Diff(afterSync, written)); c.Detail != "is now worked out as entities are written, as it no longer reads a rollup or lookup" {
+		t.Errorf("back to as written: %+v", c)
+	}
+	if c := find(Diff(afterSync, afterSync)); c.ID != "" {
+		t.Errorf("unchanged: %+v", c)
+	}
+
+	// The expression and the timing change in one publish: one change, as
+	// the publish dialog shows a row for each property.
+	reworded := mustParse(t, strings.Replace(source, "'.channel != null'", "'.title != null'", 1)+"    channel: {lookup: owner.slackChannel}\n")
+	var rows []Change
+	for _, c := range Diff(afterSync, reworded) {
+		if c.ID == "reachable" {
+			rows = append(rows, c)
+		}
+	}
+	want := "changes the compute, and is now worked out as entities are written, as it no longer reads a rollup or lookup"
+	if len(rows) != 1 || rows[0].Detail != want {
+		t.Errorf("expression and timing changed: %+v, want one change saying %q", rows, want)
+	}
+	if encoded, _ := json.Marshal(afterSync.Properties[1]); !strings.Contains(string(encoded), `"afterSync":true`) {
+		t.Errorf("reachable reads as %s, want afterSync in it", encoded)
+	}
+}
+
+// TestComputesSeeOnlyComputesTheyName checks a compute reading its input
+// as a whole, as keys does, gives the same value whatever order the
+// properties are written in, as written and at refresh: it sees the
+// computes it names, not those that happen to be worked out before it.
+func TestComputesSeeOnlyComputesTheyName(t *testing.T) {
+	const head = `kind: Blueprint
+metadata: {identifier: repository, title: Repository}
+spec:
+  properties:
+    topics: {type: array}
+    versionCount: {rollup: {query: {blueprint: tag}}}
+`
+	const (
+		written      = "    early: {type: integer, compute: '1'}\n"
+		writtenKeys  = "    writtenKeys: {type: integer, compute: 'keys | length'}\n"
+		refreshed    = "    late: {type: integer, compute: '.versionCount + 1'}\n"
+		refreshedKey = "    refreshedKeys: {type: integer, compute: '(keys | length) + (.versionCount * 0)'}\n"
+	)
+	entity := Entity{Identifier: "api", Properties: map[string]any{"topics": []any{"go"}}}
+	known := map[string]any{"versionCount": 2.0}
+	var seen []map[string]any
+	for _, order := range []string{
+		written + writtenKeys + refreshed + refreshedKey,
+		writtenKeys + written + refreshedKey + refreshed,
+	} {
+		spec := mustParse(t, head+order)
+		atWrite, _ := spec.Compute(t.Context(), entity)
+		atRefresh, _ := spec.ComputeRefreshed(t.Context(), entity, known, nil, spec.RefreshOrder())
+		seen = append(seen, map[string]any{"write": atWrite, "refresh": atRefresh})
+	}
+	if !reflect.DeepEqual(seen[0], seen[1]) {
+		t.Errorf("declared one way: %v\nthe other way: %v", seen[0], seen[1])
+	}
+	// topics, identifier, title and blueprint; at refresh, versionCount too.
+	if got := seen[0]["write"].(map[string]any)["writtenKeys"]; got != 4.0 {
+		t.Errorf("writtenKeys = %v, want 4: topics and the built-ins, without early", got)
+	}
+	if got := seen[0]["refresh"].(map[string]any)["refreshedKeys"]; got != 5.0 {
+		t.Errorf("refreshedKeys = %v, want 5: with versionCount, without late", got)
 	}
 }
