@@ -56,9 +56,10 @@ const receiveTimeout = 8 * time.Second
 
 // writer is the connection a push writes as.
 type writer struct {
-	id      string
-	tokenID string
-	spec    Spec
+	id        string
+	tokenID   string
+	spec      Spec
+	published map[string]blueprint.Spec
 }
 
 // authenticate finds the connection in the path, and checks the ingestion
@@ -102,7 +103,7 @@ func authenticate(ctx *gofr.Context, secret string) (writer, error) {
 	spec.AddSources(published)
 	id, err := store.PublishedID(ctx, identifier)
 
-	return writer{id: id, tokenID: tokenID, spec: spec}, err
+	return writer{id: id, tokenID: tokenID, spec: spec, published: published}, err
 }
 
 // ingest hands a request to the connection's connector and writes the
@@ -235,6 +236,7 @@ func receive(ctx *gofr.Context) (*Run, error) {
 	if err := NewStore(ctx.SQL).RecordRun(ctx, w.id, w.tokenID, run); err != nil {
 		return nil, err
 	}
+	recordEmptyAfterPush(ctx, ctx.SQL, w.id, w.spec, w.published)
 
 	return run, nil
 }

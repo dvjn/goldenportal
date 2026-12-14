@@ -65,7 +65,13 @@ const routes = {
       lastRun: null,
       feeds: [{ blueprint: "service", title: "Service", entities: 12 }],
       sources: [
-        { resource: "services", blueprint: "service", title: "Service", mode: "reconcile" },
+        {
+          resource: "services",
+          blueprint: "service",
+          title: "Service",
+          mode: "reconcile",
+          empty: [],
+        },
       ],
     },
   ]),
@@ -173,6 +179,35 @@ describe("connections", () => {
     );
     expect(reads.getByText("Reads Nothing")).toBeInTheDocument();
     expect(reads.getByText("No blueprint's sources read inventory yet.")).toBeInTheDocument();
+  });
+
+  it("warns of a property a source maps that's empty on every entity", async () => {
+    stubApi({
+      ...routes,
+      "GET connection-status": ok([
+        {
+          connection: "inventory",
+          lastRun: null,
+          feeds: [{ blueprint: "service", title: "Service", entities: 12 }],
+          sources: [
+            {
+              resource: "services",
+              blueprint: "service",
+              title: "Service",
+              mode: "reconcile",
+              empty: [{ property: "deploys", expression: "._deploys" }],
+            },
+          ],
+        },
+      ]),
+    });
+    renderRoute("/connections/inventory");
+
+    const reads = within(
+      (await screen.findByText("Reads")).closest("[data-slot=card]") as HTMLElement,
+    );
+    const warning = (await reads.findByText("deploys")).parentElement as HTMLElement;
+    expect(warning).toHaveTextContent("deploys is empty on every entity: ._deploys gave nothing.");
   });
 
   it("shows the connector and reads, with runs and pushing in their own tabs", async () => {

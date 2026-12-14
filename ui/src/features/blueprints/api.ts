@@ -132,7 +132,14 @@ export type UsedSource = {
   mode: Source["mode"];
   lastRunAt: string | null;
   lastRunOutcome?: "succeeded" | "warnings" | "failed";
+  // empty are the stored properties it maps that no entity has, as the
+  // connection's latest run found.
+  empty: EmptyProperty[];
 };
+
+// EmptyProperty is a stored property a source maps that no entity of its
+// blueprint has, with the expression that gave nothing.
+export type EmptyProperty = { property: string; expression: string };
 
 // Reference is a relation on another blueprint that points at this one.
 export type Reference = {

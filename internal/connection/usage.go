@@ -34,6 +34,9 @@ type UsedSource struct {
 	Mode           string     `json:"mode"`
 	LastRunAt      *time.Time `json:"lastRunAt"`
 	LastRunOutcome string     `json:"lastRunOutcome,omitempty"`
+	// Empty are the stored properties it maps that no entity has, as the
+	// connection's latest run found.
+	Empty []EmptyProperty `json:"empty"`
 }
 
 // Usage is what a blueprint's page shows about how it's used.
@@ -138,7 +141,11 @@ func BlueprintUsage(ctx *gofr.Context, identifier string) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	usage.Sources = usedSources(published[identifier], titles, lastRuns)
+	empty, err := emptyProperties(ctx, ctx.SQL)
+	if err != nil {
+		return Usage{}, err
+	}
+	usage.Sources = usedSources(published[identifier], titles, lastRuns, empty)
 
 	for _, w := range writers {
 		usage.Writers = append(usage.Writers, *w)
@@ -149,10 +156,18 @@ func BlueprintUsage(ctx *gofr.Context, identifier string) (Usage, error) {
 }
 
 // usedSources lists a blueprint's sources in the order it declares them.
-func usedSources(spec blueprint.Spec, titles map[string]string, lastRuns map[string]lastRun) []UsedSource {
+func usedSources(spec blueprint.Spec, titles map[string]string, lastRuns map[string]lastRun, empty map[emptyKey][]EmptyProperty) []UsedSource {
 	used := []UsedSource{}
 	for _, src := range spec.Sources {
-		u := UsedSource{Connection: src.Connection, Title: cmp.Or(titles[src.Connection], src.Connection), Resource: src.Resource, Mode: src.Mode}
+		u := UsedSource{
+			Connection: src.Connection, Title: cmp.Or(titles[src.Connection], src.Connection), Resource: src.Resource, Mode: src.Mode,
+			Empty: []EmptyProperty{},
+		}
+		// titles has the published connections; what one no longer
+		// published found isn't shown.
+		if _, ok := titles[src.Connection]; ok {
+			u.Empty = emptyIn(spec, src, empty[emptyKey{src.Connection, spec.Identifier}])
+		}
 		if last, ok := lastRuns[src.Connection]; ok {
 			u.LastRunAt = &last.at
 			u.LastRunOutcome = last.outcome

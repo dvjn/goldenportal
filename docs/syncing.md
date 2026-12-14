@@ -124,4 +124,5 @@ retention:
 |---|---|
 | A sync failed | **Connections › (connection) › Runs** |
 | Entities are missing | The source's `filter` |
+| A property is empty on every entity | The expression marked under the blueprint's **Sources** |
 | Deleted entities are still there | They go on the next complete sync |

@@ -311,6 +311,7 @@ describe("blueprints", () => {
             mode: "upsert",
             lastRunAt: "2026-10-24T10:00:00Z",
             lastRunOutcome: "warnings",
+            empty: [],
           },
         ],
         writers: [],
@@ -334,6 +335,55 @@ describe("blueprints", () => {
     expect(sources.getByText("Filter").nextElementSibling).toHaveTextContent(".archived | not");
     // Fields are titled by the properties they fill.
     expect(sources.getByText("Tier").nextElementSibling).toHaveTextContent(".tier");
+  });
+
+  it("marks a source's expression that left a property empty on every entity", async () => {
+    const withSources: BlueprintSpec = {
+      ...spec,
+      sources: [
+        {
+          connection: "registry",
+          resource: "services",
+          mode: "reconcile",
+          entity: { identifier: ".id", properties: [{ identifier: "tier", expression: "._tier" }] },
+        },
+      ],
+    };
+    stubApi({
+      ...serviceRoutes,
+      "GET blueprints/service": ok({
+        ...service,
+        published: service.published && { ...service.published, spec: withSources },
+        draft: undefined,
+      }),
+      "GET blueprints/service/usage": ok({
+        entities: 12,
+        sources: [
+          {
+            connection: "registry",
+            title: "Service Registry",
+            resource: "services",
+            mode: "reconcile",
+            lastRunAt: "2026-10-24T10:00:00Z",
+            empty: [{ property: "tier", expression: "._tier" }],
+          },
+        ],
+        writers: [],
+        references: [],
+      }),
+    });
+    renderRoute("/blueprints/service");
+
+    const sources = within(
+      (await screen.findByText("Sources")).closest("[data-slot=card]") as HTMLElement,
+    );
+    expect(await sources.findByText("Empty on Every Entity")).toBeInTheDocument();
+    expect(sources.getByText("Tier").nextElementSibling).toHaveTextContent(
+      "._tierEmpty on Every Entity",
+    );
+    expect(sources.getByText("Identifier").nextElementSibling).not.toHaveTextContent(
+      "Empty on Every Entity",
+    );
   });
 
   it("says when nothing writes it from a connection", async () => {

@@ -4,6 +4,7 @@ export {
   type BlueprintSummary,
   blueprints,
   type Display,
+  type EmptyProperty,
   type EntityHeader,
   type Property,
   type PropertySection,
