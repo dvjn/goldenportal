@@ -21,8 +21,8 @@ import (
 )
 
 // Criterion outcomes. Skipped and pending are neutral: a skipped
-// criterion's when doesn't match the entity, and a pending one waits for
-// data, so it isn't run.
+// criterion's when doesn't match the entity, and a pending one applies but
+// waits for data, so its check isn't run.
 const (
 	StatusPassed  = "passed"
 	StatusFailed  = "failed"
@@ -330,7 +330,20 @@ func compileEvaluation(specs map[string]blueprint.Spec, spec Spec, scorecardID s
 		first := len(statuses) + 1
 		for _, c := range tier.Criteria {
 			if c.Pending {
-				statuses = append(statuses, pendingSQL)
+				// A pending check's when isn't checked at publish, as it may
+				// read data that isn't there yet either: one that can't
+				// compile leaves the check pending everywhere.
+				status := pendingSQL
+				if c.When != nil {
+					kept := len(args)
+					if when, err := where(*c.When); err == nil {
+						status = "CASE WHEN NOT " + when + " THEN " + skippedSQL + " ELSE " + pendingSQL + " END"
+					} else {
+						// Postgres refuses values the statement doesn't use.
+						args = args[:kept]
+					}
+				}
+				statuses = append(statuses, status)
 				continue
 			}
 			check, err := where(c.Check)

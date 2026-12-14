@@ -228,8 +228,8 @@ func Ladders(ctx context.Context, db configdoc.DB) (map[string]Ladder, error) {
 }
 
 // conditions reads the filters a scorecard's scope, checks and whens
-// compare with, leaving out any that don't read, and those of checks
-// waiting for data, which aren't run.
+// compare with, leaving out any that don't read, and the checks waiting
+// for data, which aren't run. Their whens run, to skip them.
 func conditions(spec, tiers *yaml.Node) []filter.Filter {
 	nodes := []*yaml.Node{configdoc.Field(spec, "filter")}
 	for _, tier := range tiers.Content {
@@ -239,10 +239,10 @@ func conditions(spec, tiers *yaml.Node) []filter.Filter {
 		}
 		for i := 1; i < len(criteria.Content); i += 2 {
 			criterion := criteria.Content[i]
-			if (&configdoc.Reader{}).Bool(configdoc.Field(criterion, "pending"), "pending") {
-				continue
+			if !(&configdoc.Reader{}).Bool(configdoc.Field(criterion, "pending"), "pending") {
+				nodes = append(nodes, configdoc.Field(criterion, "check"))
 			}
-			nodes = append(nodes, configdoc.Field(criterion, "check"), configdoc.Field(criterion, "when"))
+			nodes = append(nodes, configdoc.Field(criterion, "when"))
 		}
 	}
 	var out []filter.Filter

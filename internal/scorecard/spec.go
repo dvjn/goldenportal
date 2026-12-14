@@ -59,8 +59,8 @@ type Criterion struct {
 	When *entity.Filter `json:"when,omitempty"`
 	// Fix tells people what to do when the check fails.
 	Fix string `json:"fix,omitempty"`
-	// Pending holds the criterion back until the data it reads exists: it
-	// isn't run, and it counts for no tier.
+	// Pending holds the criterion back until the data it reads exists: its
+	// check isn't run, and it counts for no tier. When still skips it.
 	Pending             bool `json:"pending,omitempty"`
 	checkLine, whenLine int
 }
@@ -102,10 +102,9 @@ func Ladders(specs map[string]Spec) map[string]blueprint.Ladder {
 			rung := blueprint.Rung{Name: tier.Name, Title: tier.Title, Color: tier.Color, Criteria: map[string]any{}}
 			for _, criterion := range tier.Criteria {
 				rung.Criteria[criterion.ID] = nil
-				if criterion.Pending {
-					continue
+				if !criterion.Pending {
+					ladder.Conditions = append(ladder.Conditions, criterion.Check)
 				}
-				ladder.Conditions = append(ladder.Conditions, criterion.Check)
 				if criterion.When != nil {
 					ladder.Conditions = append(ladder.Conditions, *criterion.When)
 				}

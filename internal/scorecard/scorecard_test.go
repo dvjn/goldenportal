@@ -331,7 +331,8 @@ func TestPendingChecksAreNotChecked(t *testing.T) {
 }
 
 // TestPendingCriteriaAreReported checks the evaluation never reads a
-// pending criterion's check or when, and counts it as pending.
+// pending criterion's check, nor a when it can't answer yet, and counts it
+// as pending.
 func TestPendingCriteriaAreReported(t *testing.T) {
 	graded, issues := blueprint.Parse("kind: Blueprint\nmetadata: {identifier: service, title: Service}\n" +
 		"spec:\n  properties:\n    owner: {type: string}\n")
@@ -356,7 +357,7 @@ func TestPendingCriteriaAreReported(t *testing.T) {
 
 // TestPendingChecksDontLoop checks a scorecard whose pending check reads a
 // rollup of its own tiers publishes, as the check isn't run, and the same
-// check run is a loop.
+// check run, or a pending check's when reading it, is a loop.
 func TestPendingChecksDontLoop(t *testing.T) {
 	parse := func(source string) blueprint.Spec {
 		spec, issues := blueprint.Parse(source)
@@ -400,5 +401,8 @@ spec:
 	}
 	if loop := entity.ScorecardLoop(specs, health(""), "health"); loop == "" {
 		t.Error("run check: no loop, want health reading team.gold, which reads health")
+	}
+	if loop := entity.ScorecardLoop(specs, health("pending: true, when: {property: ownerGold, op: gt, value: 50}, "), "health"); loop == "" {
+		t.Error("pending check's when: no loop, want health reading team.gold, which reads health")
 	}
 }
