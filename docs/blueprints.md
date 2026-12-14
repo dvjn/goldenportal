@@ -116,7 +116,7 @@ sources:
 - `filter` keeps the objects it's true for. It never stops a deletion.
 - `entity.identifier` is required. `entity.title` defaults to it.
 - `entity.properties` fills stored properties and relations. No result leaves a property empty.
-- A stored property that no entity has is marked **Empty on Every Entity** under the source. This happens when its expression reads a field the objects lack. A value from any writer clears it. Syncs check after each run, pushes at most every 15 minutes, and marks are checked again hourly.
+- A stored property that no entity has a value for is marked **Empty on Every Entity** under the source. An empty list counts as no value, while an empty string or object counts as one. This happens when its expression reads a field the objects lack, or a list that is always empty. A value from any writer clears it. Syncs check after each run, pushes at most every 15 minutes, and marks are checked again hourly.
 
 ## Writing jq
 

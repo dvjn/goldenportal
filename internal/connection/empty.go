@@ -15,7 +15,7 @@ import (
 )
 
 // EmptyProperty is a stored property a source maps that no entity of its
-// blueprint has, with the expression that gave nothing.
+// blueprint has a value for, with the expression that gave nothing.
 type EmptyProperty struct {
 	Property   string `json:"property"`
 	Expression string `json:"expression"`
@@ -52,31 +52,33 @@ func (s Spec) mappedStored(published map[string]blueprint.Spec) []mappedProperty
 // emptyPair is a property of a blueprint, by its row.
 type emptyPair struct{ blueprintID, property string }
 
-// probeEmptySQL keeps the properties not on any of the first few entities
-// of their blueprint, of blueprints with entities. Both reads walk the
-// blueprint's index, so each stops within its own blueprint's rows, and a
-// property most entities have is found at once.
+// probeEmptySQL keeps the properties without a value on any of the first
+// few entities of their blueprint, of blueprints with entities. Both reads
+// walk the blueprint's index, so each stops within its own blueprint's
+// rows, and a property most entities have is found at once.
 const probeEmptySQL = `
 	SELECT m.blueprint_id, m.property FROM unnest($1::text[], $2::text[]) AS m (blueprint_id, property)
 	WHERE (SELECT e.id FROM entities e WHERE e.blueprint_id = m.blueprint_id::uuid ORDER BY e.blueprint_id, e.id LIMIT 1) IS NOT NULL
 		AND NOT EXISTS (
 			SELECT 1 FROM (
 				SELECT e.properties FROM entities e WHERE e.blueprint_id = m.blueprint_id::uuid ORDER BY e.blueprint_id, e.id LIMIT 100
-			) first WHERE first.properties ? m.property
+			) first WHERE first.properties -> m.property <> '[]'
 		)`
 
-// scanEmptySQL keeps the properties no entity of their blueprint has. Each
-// stops at the first entity that has it, so only an empty property reads
-// all its blueprint's rows.
+// scanEmptySQL keeps the properties no entity of their blueprint has a
+// value for. Each stops at the first entity that has one, so only an empty
+// property reads all its blueprint's rows.
 const scanEmptySQL = `
 	SELECT m.blueprint_id, m.property FROM unnest($1::text[], $2::text[]) AS m (blueprint_id, property)
-	WHERE (SELECT true FROM entities e WHERE e.blueprint_id = m.blueprint_id::uuid AND e.properties ? m.property LIMIT 1) IS NULL`
+	WHERE (SELECT true FROM entities e WHERE e.blueprint_id = m.blueprint_id::uuid AND e.properties -> m.property <> '[]' LIMIT 1) IS NULL`
 
-// findEmpty gives which of mapped no entity of their blueprint has, of
-// blueprints with entities. Values are never null, which writes drop, so a
-// property is empty when no entity has its key. It takes two statements
-// however many properties: a cheap probe, then a scan of what the probe
-// didn't find.
+// findEmpty gives which of mapped no entity of their blueprint has a value
+// for, of blueprints with entities. Values are never null, which writes
+// drop, so a property is empty when no entity has its key with anything
+// but an empty list under it: a list the source found nothing for is as
+// empty as a missing one, while an empty string or object is a value. It
+// takes two statements however many properties: a cheap probe, then a scan
+// of what the probe didn't find.
 func findEmpty(ctx context.Context, db TxDB, mapped []mappedProperty) (map[emptyPair]bool, error) {
 	if len(mapped) == 0 {
 		return nil, nil
@@ -130,7 +132,7 @@ func emptyPairs(ctx context.Context, db configdoc.DB, query string, blueprints, 
 }
 
 // recordEmpty finds which stored properties the connection's sources map
-// no entity of their blueprint has, once a run has written, and replaces
+// no entity of their blueprint has a value for, once a run has written, and replaces
 // what its last run found with them.
 func recordEmpty(ctx context.Context, db TxDB, connectionID string, spec Spec, published map[string]blueprint.Spec) error {
 	mapped := spec.mappedStored(published)
@@ -212,7 +214,7 @@ func recheckEmptyJob(ctx *gofr.Context) {
 }
 
 // recheckEmpty checks the stored empty properties again, and drops those
-// an entity now has, whose blueprint has none, or that a published
+// an entity now has a value for, whose blueprint has none, or that a published
 // connection's source no longer maps as a stored property with the same
 // expression. It reads only what was found empty.
 func recheckEmpty(ctx context.Context, db TxDB) error {
