@@ -309,14 +309,14 @@ func TestPendingChecksWait(t *testing.T) {
 		"owned": {tier: "bronze", rank: 1, score: score(100), passed: 1, pending: 2, statuses: map[string]string{
 			"owned": StatusPassed, "documented": StatusPending, "documentedToo": StatusPending,
 		}},
-		"bare": {tier: "", score: score(0), failed: 1, pending: 2, statuses: map[string]string{
-			"owned": StatusFailed, "documented": StatusPending, "documentedToo": StatusPending,
+		"bare": {tier: "", score: score(0), failed: 1, skipped: 1, pending: 1, statuses: map[string]string{
+			"owned": StatusFailed, "documented": StatusPending, "documentedToo": StatusSkipped,
 		}},
 	}
 	for identifier, w := range want {
 		g := got[identifier]
 		if g.score == nil || g.tier != w.tier || g.rank != w.rank || *g.score != *w.score || g.passed != w.passed || g.failed != w.failed ||
-			g.skipped != 0 || g.pending != w.pending || !maps.Equal(g.statuses, w.statuses) {
+			g.skipped != w.skipped || g.pending != w.pending || !maps.Equal(g.statuses, w.statuses) {
 			t.Errorf("%s = %+v, want %+v", identifier, g, w)
 		}
 	}
@@ -379,6 +379,61 @@ spec:
 	f.evaluateQueued()
 	if g := f.results("pending")["owned"]; g.statuses["documented"] != StatusPending || g.pending != 2 {
 		t.Errorf("after the check is pending again, owned = %+v", g)
+	}
+}
+
+// TestPendingChecksThatDontApplyAreSkipped checks a pending check's when
+// decides first whether it applies: an entity it doesn't match skips the
+// check, one it matches waits, and so does every entity while the when reads
+// what the blueprint doesn't have yet.
+func TestPendingChecksThatDontApplyAreSkipped(t *testing.T) {
+	f := newPublishFixture(t)
+	f.publish("blueprints", "team", teamYAML)
+	f.publish("blueprints", "service", gradedYAML)
+	f.addEntity("team", "core", `{}`)
+	f.addGraded("critical", `{"tier": "critical"}`, `{"team": "core"}`, `{"critical": true}`)
+	f.addGraded("standard", `{"tier": "standard"}`, `{"team": "core"}`, `{"critical": false}`)
+
+	f.publish("scorecards", "applies", `kind: Scorecard
+metadata: {identifier: applies, title: Applies}
+spec:
+  blueprint: service
+  tiers:
+    - name: bronze
+      criteria:
+        owned: {check: {property: team, op: exists}}
+    - name: silver
+      criteria:
+        criticalDocs:
+          pending: true
+          when: {property: tier, op: eq, value: critical}
+          check: {property: runbook, op: exists}
+    - name: gold
+      criteria:
+        docs: {pending: true, check: {property: runbook, op: exists}}
+        ownedDocs:
+          pending: true
+          when: {and: [{property: tier, op: eq, value: critical}, {property: runbookOwner, op: exists}]}
+          check: {property: runbook, op: exists}
+`)
+	f.evaluateQueued()
+	score := func(n int) *int { return &n }
+	got := f.results("applies")
+	want := map[string]stored{
+		"critical": {tier: "bronze", rank: 1, score: score(100), passed: 1, pending: 3, statuses: map[string]string{
+			"owned": StatusPassed, "criticalDocs": StatusPending, "docs": StatusPending, "ownedDocs": StatusPending,
+		}},
+		// A tier whose only check is skipped is reached, as without pending.
+		"standard": {tier: "silver", rank: 2, score: score(100), passed: 1, skipped: 1, pending: 2, statuses: map[string]string{
+			"owned": StatusPassed, "criticalDocs": StatusSkipped, "docs": StatusPending, "ownedDocs": StatusPending,
+		}},
+	}
+	for identifier, w := range want {
+		g := got[identifier]
+		if g.score == nil || g.tier != w.tier || g.rank != w.rank || *g.score != *w.score || g.passed != w.passed || g.failed != w.failed ||
+			g.skipped != w.skipped || g.pending != w.pending || !maps.Equal(g.statuses, w.statuses) {
+			t.Errorf("%s = %+v, want %+v", identifier, g, w)
+		}
 	}
 }
 
