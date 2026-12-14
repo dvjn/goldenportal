@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -174,23 +175,65 @@ func (f *fixture) reader() (done func()) {
 	}
 }
 
-// reconcileDuring reconciles while a reader is open, ending it after wait,
-// and says whether the reconcile was still waiting when the reader ended,
-// and what it returned.
-func (f *fixture) reconcileDuring(s Settings, wait time.Duration) (bool, error) {
+// shortBound is the bound timingOut gives builds and drops. It only has to
+// outlast the reconcile's own quick statements: the read is held until each
+// bounded statement waiting for it has timed out, however slow the machine.
+const shortBound = time.Second
+
+// What a reconcile waiting for the reader shows in pg_stat_activity: a
+// build, or a drop that has waited well past shortBound, which only the
+// drop cleaning up after a failed build does, as it runs unbounded. The
+// margin covers a bounded drop whose timeout is late to land.
+var (
+	buildWaits   = `a.query LIKE 'CREATE INDEX CONCURRENTLY %'`
+	cleanupWaits = fmt.Sprintf(`a.query LIKE 'DROP INDEX CONCURRENTLY %%' AND now() - a.query_start > interval '%d milliseconds'`,
+		(shortBound + shortBound/2).Milliseconds())
+)
+
+// reconcileDuring reconciles while a reader is open, ending it once the
+// reconcile waits for it as waits says, and says whether the reconcile was
+// still waiting when the reader ended, and what it returned. A reconcile
+// that never waits as waits says fails the test rather than hang it.
+func (f *fixture) reconcileDuring(s Settings, waits string) (bool, error) {
 	f.t.Helper()
 	done := f.reader()
 	defer done()
 	result := make(chan error, 1)
 	go func() { result <- reconcile(context.Background(), f.db, s) }()
-	select {
-	case err := <-result:
-		return false, err
-	case <-time.After(wait):
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(time.Minute)
+	for waiting := false; !waiting; {
+		select {
+		case err := <-result:
+			return false, err
+		case <-deadline:
+			f.t.Fatalf("the reconcile never waited for the read as %s", waits)
+		case <-tick.C:
+		}
+		if err := f.db.QueryRowContext(f.t.Context(), `
+			SELECT EXISTS (SELECT 1 FROM pg_stat_activity a
+			WHERE a.datname = current_database() AND a.wait_event = 'virtualxid' AND `+waits+`)`).Scan(&waiting); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	done()
 
 	return true, <-result
+}
+
+// timingOut reconciles during a read, as reconcileDuring does, with builds
+// and drops bounded short of it. The read lasts until the reconcile cleans
+// up a build that timed out, so it outlasts every bounded statement that
+// waits for it, and the runs after keep the usual bound, so a slow machine
+// doesn't time those out instead.
+func (f *fixture) timingOut(s Settings) (bool, error) {
+	f.t.Helper()
+	previous := buildTimeout
+	buildTimeout = shortBound
+	defer func() { buildTimeout = previous }()
+
+	return f.reconcileDuring(s, cleanupWaits)
 }
 
 // statements keeps what the store runs, to explain it.
@@ -297,7 +340,7 @@ func TestReconcileWaitsOutLongReads(t *testing.T) {
 	f := newFixture(t)
 	id := f.blueprint("run", runsYAML)
 	f.runs(id, 1, 200)
-	waited, err := f.reconcileDuring(small, time.Second)
+	waited, err := f.reconcileDuring(small, buildWaits)
 	if err != nil || !waited {
 		t.Fatalf("reconcile = %v, waited %t; want it to wait for the read and succeed", err, waited)
 	}
@@ -319,11 +362,7 @@ func TestReconcileRecordsWhatTimesOut(t *testing.T) {
 	f := newFixture(t)
 	id := f.blueprint("run", withoutSlow)
 	f.runs(id, 1, 200)
-	previous := buildTimeout
-	buildTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { buildTimeout = previous })
-
-	waited, err := f.reconcileDuring(small, 2*time.Second)
+	waited, err := f.timingOut(small)
 	if !errors.Is(err, errIncomplete) || !waited {
 		t.Fatalf("reconcile = %v, waited %t; want it incomplete, having waited for the read to drop what it began", err, waited)
 	}
@@ -340,7 +379,7 @@ func TestReconcileRecordsWhatTimesOut(t *testing.T) {
 	}
 
 	f.republish("run", strings.Replace(withoutSlow, "-startedAt", "-seconds", 1))
-	if _, err := f.reconcileDuring(small, 2*time.Second); !errors.Is(err, errIncomplete) {
+	if _, err := f.timingOut(small); !errors.Is(err, errIncomplete) {
 		t.Fatalf("reconcile = %v, want it incomplete", err)
 	}
 	// A concurrent drop marks the index invalid before it waits.
