@@ -240,7 +240,12 @@ func gitlabEventRefs(payload, project map[string]any, protection bool) []gitlabR
 		if payload["action"] == "delete" || attributes["action"] == "delete" {
 			gone = map[string]any{"tag_name": tag}
 		}
-		return []gitlabRef{ref(gitlabReleases, gitlabFetch(base+"releases/"+url.PathEscape(tag)), gone)}
+		// A tag carries its release, which this makes, changes or deletes.
+		// Deleting the tag sends a tag event of its own.
+		return []gitlabRef{
+			ref(gitlabReleases, gitlabFetch(base+"releases/"+url.PathEscape(tag)), gone),
+			ref(gitlabTags, gitlabFetch(base+"repository/tags/"+url.PathEscape(tag)), nil),
+		}
 	}
 
 	return nil

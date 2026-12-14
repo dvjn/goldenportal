@@ -63,7 +63,8 @@ type gitlabResource struct {
 var gitlabTable = []gitlabResource{
 	{name: gitlabGroups, fromGroups: true, probe: "descendant_groups"},
 	{name: gitlabProjects, events: []string{"pipeline_events", "push_events"}},
-	{name: gitlabTags, features: []string{"repository"}, probe: "repository/tags", events: []string{"tag_push_events"}},
+	// A tag carries its release, which release events change.
+	{name: gitlabTags, features: []string{"repository"}, probe: "repository/tags", events: []string{"tag_push_events", "releases_events"}},
 	{
 		name: gitlabMergeRequests, features: []string{"repository", "merge_requests"}, probe: "merge_requests",
 		events: []string{"merge_requests_events"},
