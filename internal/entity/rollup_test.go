@@ -144,3 +144,60 @@ spec:
 		t.Errorf("self loop = %q", loop)
 	}
 }
+
+// TestGroupedRollups checks which rollups are worked out for a batch in one
+// grouped scan: those whose filter compares a relation of the entities
+// they read with $entity, alone or among what it ANDs, and nothing else
+// with it. Hops, ORs, NOTs and other comparisons with $entity stay a
+// subquery per entity.
+func TestGroupedRollups(t *testing.T) {
+	release := mustBlueprint(t, `kind: Blueprint
+metadata: {identifier: release, title: Release}
+spec:
+  properties:
+    project: {relation: repository}
+    projects: {relation: repository, many: true}
+    branch: {type: string}
+    releasedAt: {type: string, format: date-time}
+`)
+	for _, test := range []struct {
+		name, rollup string
+		want         []string
+	}{
+		{"relation", `{query: {blueprint: release, filter: {property: project, op: eq, value: $entity}}}`, []string{
+			`(CASE WHEN jsonb_typeof(e.relations -> 'project') = 'string' THEN e.relations -> 'project' #>> '{}' END) IN (SELECT identifier FROM batch)`,
+			`GROUP BY (CASE WHEN`,
+		}},
+		{"identifier", `{query: {blueprint: release, filter: {and: [{property: project, op: eq, value: $entity.identifier}, {property: branch, op: eq, value: main}]}}, max: releasedAt}`, []string{
+			`e.properties @> $1::jsonb`, `max(gp_time(`,
+		}},
+		{"many-relation", `{query: {blueprint: release, filter: {property: projects, op: eq, value: $entity}}, latest: branch, by: releasedAt}`, []string{
+			`CROSS JOIN LATERAL (SELECT DISTINCT item #>> '{}' AS key FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.relations -> 'projects') = 'array'`,
+			`SELECT DISTINCT ON (k.key) k.key AS key, e.properties -> 'branch' AS v`,
+			`ORDER BY k.key, gp_time((e.properties -> 'releasedAt' #>> '{}')) DESC NULLS LAST, e.identifier DESC`,
+		}},
+		{"hop", `{query: {blueprint: release, filter: {property: project.defaultBranch, op: eq, value: $entity.defaultBranch}}}`, nil},
+		{"another $entity", `{query: {blueprint: release, filter: {and: [{property: project, op: eq, value: $entity}, {property: branch, op: eq, value: $entity.defaultBranch}]}}}`, nil},
+		{"or", `{query: {blueprint: release, filter: {or: [{property: project, op: eq, value: $entity}, {property: branch, op: eq, value: main}]}}}`, nil},
+		{"not", `{query: {blueprint: release, filter: {not: {property: project, op: eq, value: $entity}}}}`, nil},
+		{"ne", `{query: {blueprint: release, filter: {property: project, op: ne, value: $entity}}}`, nil},
+		{"not a relation", `{query: {blueprint: release, filter: {property: branch, op: eq, value: $entity}}}`, nil},
+		{"no filter", `{query: {blueprint: release}}`, nil},
+	} {
+		repository := mustBlueprint(t, "kind: Blueprint\nmetadata: {identifier: repository, title: Repository}\nspec:\n  properties:\n    defaultBranch: {type: string}\n    n: {rollup: "+test.rollup+"}\n")
+		s := Schema{Blueprint: repository, Blueprints: map[string]blueprint.Spec{"release": release, "repository": repository}}
+		prop, _ := repository.Property("n")
+		got, err := s.compiler(false).rollup(s, prop)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if (got.grouped != "") != (test.want != nil) || (got.grouped == "") == (got.sql == "") {
+			t.Errorf("%s: grouped %q, per entity %q", test.name, got.grouped, got.sql)
+		}
+		for _, want := range test.want {
+			if !strings.Contains(got.grouped, want) {
+				t.Errorf("%s: grouped SQL\n%s\nlacks %s", test.name, got.grouped, want)
+			}
+		}
+	}
+}
