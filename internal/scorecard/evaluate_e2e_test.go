@@ -381,3 +381,42 @@ spec:
 		t.Errorf("after the check is pending again, owned = %+v", g)
 	}
 }
+
+// TestEvaluationRefreshesRollupsOfTiers checks an evaluation that changes
+// results refreshes the rollups reading them, after it.
+func TestEvaluationRefreshesRollupsOfTiers(t *testing.T) {
+	f := newPublishFixture(t)
+	f.publish("blueprints", "team", `kind: Blueprint
+metadata: {identifier: team, title: Team}
+spec:
+  properties:
+    slack: {type: string}
+    goldShare:
+      rollup:
+        query: {blueprint: service, filter: {property: team, op: eq, value: $entity}}
+        share: {property: _scorecards.readiness, op: eq, value: gold}
+`)
+	f.publish("blueprints", "service", gradedYAML)
+	f.addEntity("team", "ops", `{"slack": "#ops"}`)
+	now := time.Now().UTC().Format(time.RFC3339)
+	f.addGraded("gold", `{"stars": 500, "deployedAt": "`+now+`"}`, `{"team": "ops"}`, `{"critical": false}`)
+	f.addGraded("silver", `{"stars": 5}`, `{"team": "ops"}`, `{"critical": false}`)
+	f.publish("scorecards", "readiness", readinessFilters)
+	f.evaluateQueued()
+
+	var got any
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		var raw []byte
+		if err := f.db.QueryRowContext(t.Context(), `SELECT derived FROM entities WHERE identifier = 'ops'`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var derived map[string]any
+		if err := json.Unmarshal(raw, &derived); err != nil {
+			t.Fatal(err)
+		}
+		if got = derived["goldShare"]; got == 50.0 {
+			return
+		}
+	}
+	t.Errorf("ops goldShare = %v, want 50 once the evaluation's results refreshed it", got)
+}

@@ -41,5 +41,6 @@ func All() map[int64]migration.Migrate {
 		20261120120000: flatExtras(),
 		20261211120000: countPendingChecks(),
 		20261211140000: emptyProperties(),
+		20261211150000: addEntityDerived(),
 	}
 }

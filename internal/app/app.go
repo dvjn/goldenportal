@@ -105,12 +105,10 @@ func New() *gofr.App {
 	// Indexes follow what blueprints, dashboards, scorecards and actions
 	// sort and filter by.
 	reindex := index.Register(api, indexes, mustSchedule(app, index.ScheduleEnv, index.DefaultSchedule))
-	blueprint.Register(api, []blueprint.Checker{dashboard.CheckPages, connection.CheckSources, scorecard.CheckGraders},
-		func(ctx *gofr.Context, identifier string) {
-			scorecard.EvaluateScoring(ctx, identifier)
-			reindex(ctx)
-		})
-	entity.Register(api, mustSchedule(app, entity.RetentionScheduleEnv, entity.DefaultRetentionSchedule))
+	blueprint.Register(api, []blueprint.Checker{dashboard.CheckPages, connection.CheckSources, scorecard.CheckGraders, entity.CheckRollups},
+		blueprintPublished(reindex))
+	entity.Register(api, mustSchedule(app, entity.RetentionScheduleEnv, entity.DefaultRetentionSchedule),
+		mustSchedule(app, entity.RefreshScheduleEnv, entity.DefaultRefreshSchedule), rollupsRefreshed)
 	connection.RegisterIngest(app)
 	scorecard.Register(api, mustSchedule(app, scorecard.EvaluationScheduleEnv, scorecard.DefaultEvaluationSchedule), reindex)
 	dashboard.Register(api, reindex)
@@ -121,6 +119,23 @@ func New() *gofr.App {
 	registerSettings(api, describeConfig(app.Config, oidc, scimServer), oidc, scimServer)
 
 	return app
+}
+
+// blueprintPublished follows up a blueprint's publish once it commits:
+// the scorecards grading it evaluate, its rollups and those reading its
+// entities refresh, and indexes follow what it sorts and filters by.
+func blueprintPublished(reindex func(*gofr.Context)) func(ctx *gofr.Context, identifier string) {
+	return func(ctx *gofr.Context, identifier string) {
+		scorecard.EvaluateScoring(ctx, identifier)
+		entity.RefreshPublished(ctx, identifier)
+		reindex(ctx)
+	}
+}
+
+// rollupsRefreshed evaluates the scorecards grading a blueprint whose
+// rollups a refresh changed, as their checks may read them.
+func rollupsRefreshed(ctx context.Context, db entity.Database, identifier string) {
+	scorecard.EvaluateGrading(ctx, db, identifier)
 }
 
 // mustSchedule reads a schedule setting and stops the server if gofr can't

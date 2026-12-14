@@ -62,16 +62,20 @@ func (s *sightings) add(entries []Entry) {
 // resources was read in full in that scope, and none of its entries from
 // there lacked an identifier; entities with no scope or a shared one, when
 // every scope was, and every listing of scopes succeeded; and those of
-// scopes the run didn't list, when every listing succeeded.
+// scopes the run didn't list, when every listing succeeded. It records in
+// run the blueprints it deleted from.
 func reconcile(ctx context.Context, db configdoc.DB, connectionID string, spec Spec, covered []string,
-	report Report, saw *sightings, started time.Time,
+	report Report, saw *sightings, started time.Time, run *Run,
 ) (deleted int, err error) {
 	ctx, span := telemetry.Start(ctx, "reconcile")
 	defer func() {
 		span.SetAttributes(telemetry.Deleted.Int(deleted))
 		telemetry.End(span, err)
 	}()
-	var units []entity.Unit
+	var (
+		units      []entity.Unit
+		blueprints []string
+	)
 	for _, bp := range spec.reconcilable(covered) {
 		if saw.unsafe[bp][""] {
 			continue
@@ -102,7 +106,7 @@ func reconcile(ctx context.Context, db configdoc.DB, connectionID string, spec S
 				u.Scopes = append(u.Scopes, scope)
 			}
 		}
-		units = append(units, u)
+		units, blueprints = append(units, u), append(blueprints, bp)
 	}
 
 	if len(units) == 0 {
@@ -113,7 +117,19 @@ func reconcile(ctx context.Context, db configdoc.DB, connectionID string, spec S
 		return 0, err
 	}
 
-	return entity.NewStore(db).Reconcile(ctx, connectionID, units, started, changes.complete)
+	// A blueprint at a time, so the run knows which ones it deleted from.
+	for i, u := range units {
+		n, err := entity.NewStore(db).Reconcile(ctx, connectionID, []entity.Unit{u}, started, changes.complete)
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			run.changed(blueprints[i])
+		}
+		deleted += n
+	}
+
+	return deleted, nil
 }
 
 // reconcilable lists, in order, the blueprints a complete run over covered

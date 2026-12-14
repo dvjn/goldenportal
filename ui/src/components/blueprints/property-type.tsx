@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
+import { rolledUpAs, useRollupTarget } from "@/components/catalog/lookup-target";
 import { Badge } from "@/components/ui/badge";
 import type { Property } from "@/features/blueprints";
 
@@ -34,6 +35,9 @@ export function PropertyType({
       </Badge>
     );
   }
+  if (!property.type && property.rollup) {
+    return <RolledUpType property={property} />;
+  }
   if (!property.type) {
     return <span className="text-xs text-muted-foreground">Looked up</span>;
   }
@@ -46,4 +50,12 @@ export function PropertyType({
       {label}
     </Badge>
   );
+}
+
+// RolledUpType shows the type a rollup without one takes from what it reads.
+function RolledUpType({ property }: Readonly<{ property: Property }>) {
+  const target = useRollupTarget(property.rollup);
+  const typed = rolledUpAs(property, target);
+  if (!typed.type) return <span className="text-xs text-muted-foreground">Rolled up</span>;
+  return <PropertyType property={typed} />;
 }

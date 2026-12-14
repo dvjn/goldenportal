@@ -347,8 +347,8 @@ spec:
 	defer db.Close()
 	mock.ExpectQuery(`AND e\.identifier = ANY\(\$1\)`).
 		WithArgs(sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "blueprint", "identifier", "title", "properties", "relations", "computed", "connection", "created", "updated"}).
-			AddRow("1", "team", "payments", "Payments", []byte(`{}`), []byte(`{}`), []byte(`{}`), "registry", time.Time{}, time.Time{}))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "blueprint", "identifier", "title", "properties", "relations", "computed", "derived", "connection", "created", "updated"}).
+			AddRow("1", "team", "payments", "Payments", []byte(`{}`), []byte(`{}`), []byte(`{}`), []byte(`{}`), "registry", time.Time{}, time.Time{}))
 
 	got, err := inputLinks(t.Context(), entity.NewStore(db), spec, widget.Values{
 		widget.ValueInput + "team": {"search", "payments"},

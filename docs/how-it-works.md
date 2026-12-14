@@ -18,6 +18,7 @@ Connections bring data in, blueprints shape it into the catalog, and scorecards,
 - **[Source](blueprints.md#sources)**: how a blueprint fills its entities from one resource, such as repositories from GitLab `projects`.
 - **[Entity](blueprints.md)**: one row in the catalog, such as the repository `acme/payments/api`.
 - **[Property](blueprints.md#properties)**: one field of an entity, such as its owner or CI status.
+- **[Rollup](blueprints.md#rollups)**: a property worked out from related entities, refreshed after each sync, such as a repository's latest release.
 - **[Scorecard](scorecards.md)**: tiers of checks over one blueprint's entities, such as Readiness.
 - **[Dashboard](dashboards.md)**: a Home tab of widgets, such as Team Overview.
 - **[Action](actions.md)**: a self-service run on one entity, such as restarting a service.

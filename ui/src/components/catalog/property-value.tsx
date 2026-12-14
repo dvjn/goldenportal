@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { EntitiesLink } from "@/components/catalog/entities-link";
 import { EntityLink } from "@/components/catalog/entity-link";
 import { ListValue } from "@/components/catalog/list-value";
-import { useLookupTarget } from "@/components/catalog/lookup-target";
+import { rolledUpAs, useLookupTarget, useRollupTarget } from "@/components/catalog/lookup-target";
 import { Markdown } from "@/components/markdown";
 import { ScorecardValue } from "@/components/scorecards/scorecard-value";
 import { Truncated } from "@/components/truncated";
@@ -118,6 +118,17 @@ export function PropertyValue({
   if (property.lookup && entity) {
     return (
       <LookupValue
+        property={property}
+        value={value}
+        links={links}
+        entity={entity}
+        compact={compact}
+      />
+    );
+  }
+  if (property.rollup && !property.type) {
+    return (
+      <RollupValue
         property={property}
         value={value}
         links={links}
@@ -355,6 +366,13 @@ export function CatalogViewAll({
       View All
     </EntitiesLink>
   );
+}
+
+// RollupValue shows a rolled-up value without a type as the property it
+// reads shows it, under the rollup's own title and display.
+function RollupValue({ property, ...props }: PropertyValueProps) {
+  const target = useRollupTarget(property.rollup);
+  return <PropertyValue property={rolledUpAs(property, target)} {...props} />;
 }
 
 // LookupValue shows a looked-up value as the property it reads shows it,

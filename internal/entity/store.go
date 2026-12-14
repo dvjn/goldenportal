@@ -70,8 +70,8 @@ type Entity struct {
 	Blueprint  string `json:"blueprint"`
 	Identifier string `json:"identifier"`
 	Title      string `json:"title"`
-	// Properties include relations, computed properties, resolved lookups
-	// and scorecard results.
+	// Properties include relations, computed properties, rollups,
+	// resolved lookups and scorecard results.
 	Properties map[string]any `json:"properties"`
 	// Related names the entities each relation points at, with their titles.
 	Related    map[string][]Link `json:"related"`
@@ -79,7 +79,7 @@ type Entity struct {
 	CreatedAt  time.Time         `json:"createdAt"`
 	UpdatedAt  time.Time         `json:"updatedAt"`
 
-	stored, relations, computed map[string]any
+	stored, relations, computed, derived map[string]any
 }
 
 // Link is a related entity. Title is empty when it hasn't been ingested yet.
@@ -91,16 +91,16 @@ type Link struct {
 // entityColumns are what scanEntity reads, with blueprint SQL for the
 // blueprint's identifier.
 func entityColumns(blueprint string) string {
-	return `e.id, ` + blueprint + `, e.identifier, e.title, e.properties, e.relations, e.computed, ` +
+	return `e.id, ` + blueprint + `, e.identifier, e.title, e.properties, e.relations, e.computed, e.derived, ` +
 		connectionOf("e.connection_id") + `, e.created_at, e.updated_at`
 }
 
 func scanEntity(scan func(...any) error) (*Entity, error) {
 	var (
-		e                               Entity
-		properties, relations, computed []byte
+		e                                        Entity
+		properties, relations, computed, derived []byte
 	)
-	err := scan(&e.ID, &e.Blueprint, &e.Identifier, &e.Title, &properties, &relations, &computed,
+	err := scan(&e.ID, &e.Blueprint, &e.Identifier, &e.Title, &properties, &relations, &computed, &derived,
 		&e.Connection, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -108,13 +108,13 @@ func scanEntity(scan func(...any) error) (*Entity, error) {
 	for _, field := range []struct {
 		raw    []byte
 		target *map[string]any
-	}{{properties, &e.stored}, {relations, &e.relations}, {computed, &e.computed}} {
+	}{{properties, &e.stored}, {relations, &e.relations}, {computed, &e.computed}, {derived, &e.derived}} {
 		if err := json.Unmarshal(field.raw, field.target); err != nil {
 			return nil, err
 		}
 	}
 	e.Properties = map[string]any{}
-	for _, values := range []map[string]any{e.stored, e.relations, e.computed} {
+	for _, values := range []map[string]any{e.stored, e.relations, e.computed, e.derived} {
 		for key, value := range values {
 			e.Properties[key] = value
 		}

@@ -49,6 +49,23 @@ spec:
 - A tier with pending checks is reached only when at least one of its checks passed, so a tier never shows on checks that didn't run. A tier with only skipped checks is reached as before.
 - `fix` shows beside a failing check on the entity's page.
 - Logic a filter can't express goes in a computed property on the blueprint, which a check then reads.
+- What depends on other entities, such as a repository's latest release, goes in a [rollup](blueprints.md#rollups), which a check then reads:
+
+  ```yaml
+  spec:
+    blueprint: repository
+    tiers:
+      - name: bronze
+        criteria:
+          hasVersion:
+            check: {property: versionCount, op: gt, value: 0}
+          releasedRecently:
+            when: {property: topics, op: contains, value: "lifecycle::active"}
+            check: {property: latestReleaseAt, op: within, value: 90d}
+          latestReleaseShipsArtifact:
+            when: {property: latestReleaseAt, op: exists}
+            check: {property: latestReleaseShipsArtifact, op: eq, value: true}
+  ```
 
 ## Example Checks
 
@@ -103,6 +120,7 @@ criteria:
 ## When It Runs
 
 - Shortly after publishing the scorecard or its blueprint.
+- Shortly after the rollups its checks read change.
 - Periodically, hourly by default.
 - On demand: **(scorecard) › Evaluate Now**.
 

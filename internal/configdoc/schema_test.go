@@ -341,6 +341,7 @@ func TestSchemaFieldsMatchParsers(t *testing.T) {
 		{"Blueprint", "/$defs/property", blueprint.PropertyFields, nil},
 		{"Blueprint", "/$defs/items", blueprint.ItemsFields, nil},
 		{"Blueprint", "/$defs/display", blueprint.DisplayFields, nil},
+		{"Blueprint", "/$defs/rollup", blueprint.RollupFields, []string{"unit", "jq"}},
 		{"Blueprint", "/$defs/catalog", blueprint.CatalogFields, nil},
 		{"Blueprint", "/$defs/entity", blueprint.EntityFields, nil},
 		{"Blueprint", "/$defs/header", blueprint.HeaderFields, nil},

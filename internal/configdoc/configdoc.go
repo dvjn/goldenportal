@@ -104,6 +104,10 @@ type Kind[S Spec] struct {
 	Committed func(ctx *gofr.Context, next S)
 	// Deletable returns an error when the document can't be deleted yet.
 	Deletable func(ctx context.Context, db DB, identifier string) error
+	// Deleting runs just before a delete and gives what to follow it up
+	// with once it's done, such as refreshing what read the data the delete
+	// takes with it.
+	Deleting func(ctx *gofr.Context, identifier string) (deleted func(), err error)
 }
 
 // Action names the audit action for an operation on this kind.

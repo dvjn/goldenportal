@@ -7,8 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"gofr.dev/pkg/gofr"
+
 	"github.com/dvjn/goldenportal/internal/blueprint"
 	"github.com/dvjn/goldenportal/internal/configdoc"
+	"github.com/dvjn/goldenportal/internal/entity"
 )
 
 // Name is the configdoc kind connections are stored as.
@@ -52,6 +55,7 @@ var Kind = configdoc.Kind[Spec]{
 	Diff:      Diff,
 	Affected:  countEntities,
 	Deletable: deletable,
+	Deleting:  refreshHeld,
 }
 
 // checkTimeout bounds a connector's check, which waits on its system.
@@ -137,6 +141,31 @@ func Diff(previous, next Spec) []configdoc.Change {
 	}
 
 	return changes
+}
+
+// refreshHeld finds the blueprints a connection about to be deleted holds
+// entities of, which the delete takes with it, and refreshes the rollups
+// reading them once it's done.
+func refreshHeld(ctx *gofr.Context, identifier string) (func(), error) {
+	rows, err := ctx.SQL.QueryContext(ctx, `
+		SELECT DISTINCT b.identifier FROM entities e
+		JOIN config_documents i ON i.id = e.connection_id
+		JOIN config_documents b ON b.id = e.blueprint_id
+		WHERE i.kind = $1 AND i.identifier = $2`, Name, identifier)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		held = append(held, name)
+	}
+
+	return func() { entity.Changed(ctx, ctx.SQL, held...) }, rows.Err()
 }
 
 func countEntities(ctx context.Context, db configdoc.DB, identifier string) (int, error) {

@@ -118,7 +118,7 @@ func parseRowToken(text string) (rowRef, bool) {
 		t.JQ = strings.TrimSpace(pipe)
 	}
 
-	return t, validPath(t.Path) && (!piped || t.JQ != "")
+	return t, ValidPath(t.Path) && (!piped || t.JQ != "")
 }
 
 // CheckRowTemplate checks each {{ }} of a row link reads a path of the row,

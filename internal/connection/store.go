@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +138,23 @@ type Run struct {
 
 	cutTitleEntities   map[string]bool
 	firstCutTitleNames []string
+	// changedIn are the blueprints whose entities the run created, updated
+	// or deleted, which rollups reading them are refreshed after.
+	changedIn map[string]bool
 }
+
+// changed records that the run created, updated or deleted an entity of
+// a blueprint.
+func (r *Run) changed(blueprint string) {
+	if r.changedIn == nil {
+		r.changedIn = map[string]bool{}
+	}
+	r.changedIn[blueprint] = true
+}
+
+// changedBlueprints lists the blueprints whose entities the run created,
+// updated or deleted.
+func (r *Run) changedBlueprints() []string { return slices.Sorted(maps.Keys(r.changedIn)) }
 
 const maxNamedCuts = 10
 

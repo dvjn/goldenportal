@@ -374,13 +374,14 @@
       "additionalProperties": false
     },
     "property": {
-      "description": "A value entities have. Connections write stored properties and relations; the portal works out lookups, computed properties and scorecard results. Which it is follows from its keys: relation, scorecard, lookup or compute, or otherwise stored.",
+      "description": "A value entities have. Connections write stored properties and relations; the portal works out lookups, computed properties, rollups and scorecard results. Which it is follows from its keys: relation, scorecard, lookup, compute or rollup, or otherwise stored.",
       "oneOf": [
         { "$ref": "#/$defs/storedProperty" },
         { "$ref": "#/$defs/relationProperty" },
         { "$ref": "#/$defs/scorecardProperty" },
         { "$ref": "#/$defs/lookupProperty" },
-        { "$ref": "#/$defs/computedProperty" }
+        { "$ref": "#/$defs/computedProperty" },
+        { "$ref": "#/$defs/rollupProperty" }
       ]
     },
     "propertyTitle": {
@@ -538,6 +539,68 @@
           "else": { "properties": { "format": false } }
         }
       ],
+      "additionalProperties": false
+    },
+    "rollupProperty": {
+      "type": "object",
+      "description": "A value worked out from related entities and stored, refreshed after each sync of what it reads and every hour.",
+      "properties": {
+        "title": { "$ref": "#/$defs/propertyTitle" },
+        "description": { "$ref": "#/$defs/propertyDescription" },
+        "rollup": { "$ref": "#/$defs/rollup" },
+        "type": {
+          "$ref": "#/$defs/valueType",
+          "description": "Optional: count and distinct give an integer, the other ops a number, and min, max and latest the type of the value at their path. A type written must match."
+        },
+        "format": { "$ref": "#/$defs/format" },
+        "items": { "$ref": "#/$defs/items" },
+        "display": { "$ref": "#/$defs/display" }
+      },
+      "required": ["rollup"],
+      "dependentRequired": { "format": ["type"] },
+      "allOf": [
+        { "$ref": "#/$defs/typedDisplay" },
+        { "$ref": "#/$defs/typedUnit" },
+        {
+          "if": { "properties": { "type": { "const": "array" } }, "required": ["type"] },
+          "else": { "properties": { "items": false } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "string" } } },
+          "else": { "properties": { "format": false } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "rollup": {
+      "type": "object",
+      "description": "How the value is worked out: the entities a query picks, where $entity is the entity the value is for, counted, unless it has one of distinct, sum, avg, min, max, p50, p90, p95, p99 or share, as a stat's value does, or latest with by. An empty query stores 0 for count and distinct, and nothing for the rest.",
+      "properties": {
+        "query": {
+          "type": "object",
+          "description": "The entities it rolls up: those of a blueprint that match a filter, which compares with $entity, the entity the value is for, or $entity.<property>, one of its properties. It can't compare with $me, $input or $today; within keeps recent entities.",
+          "properties": {
+            "blueprint": { "$ref": "#/$defs/identifier", "description": "The blueprint whose entities it rolls up." },
+            "filter": { "$ref": "#/$defs/filter", "description": "Keeps the entities that match. Left out, every entity of the blueprint." }
+          },
+          "required": ["blueprint"],
+          "additionalProperties": false
+        },
+        "distinct": { "$ref": "#/$defs/value/properties/distinct" },
+        "sum": { "$ref": "#/$defs/value/properties/sum" },
+        "avg": { "$ref": "#/$defs/value/properties/avg" },
+        "min": { "$ref": "#/$defs/path", "description": "The path of a number or date field to take the lowest of. A date is stored as a date." },
+        "max": { "$ref": "#/$defs/path", "description": "The path of a number or date field to take the highest of, such as releasedAt. A date is stored as a date." },
+        "p50": { "$ref": "#/$defs/value/properties/p50" },
+        "p90": { "$ref": "#/$defs/value/properties/p90" },
+        "p95": { "$ref": "#/$defs/value/properties/p95" },
+        "p99": { "$ref": "#/$defs/value/properties/p99" },
+        "share": { "$ref": "#/$defs/filter", "description": "Stores the percent of the query's entities matching this condition." },
+        "latest": { "$ref": "#/$defs/path", "description": "The path of the value to take from the latest entity, the one with the greatest by, such as shipsArtifact." },
+        "by": { "$ref": "#/$defs/path", "description": "With latest: the path of the date or number that says which entity is the latest, such as releasedAt. Entities without one come last, and ties go to the highest identifier." }
+      },
+      "required": ["query"],
+      "dependentRequired": { "latest": ["by"], "by": ["latest"] },
       "additionalProperties": false
     },
     "typedValues": {

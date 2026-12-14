@@ -66,6 +66,9 @@ func ExpireAll(ctx context.Context, db TxDB) (deleted int, err error) {
 		}
 		n, got, err := expireBlueprint(ctx, db, specs, specs[identifier])
 		deleted += n
+		if n > 0 {
+			Changed(ctx, db, identifier)
+		}
 		if err != nil || !got {
 			return deleted, err
 		}

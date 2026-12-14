@@ -41,6 +41,7 @@ export type ServerConfiguration = {
     retentionSchedule: string;
     scorecardSchedule: string;
     indexSchedule: string;
+    rollupSchedule: string;
   };
 };
 

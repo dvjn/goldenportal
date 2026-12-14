@@ -190,6 +190,9 @@ func recordAction(ctx context.Context, db configdoc.DB, connectionID, actionRun 
 	if recordErr := NewStore(db).RecordRun(ctx, connectionID, "", run); recordErr != nil {
 		return recordErr
 	}
+	if run.Created+run.Updated+run.Deleted > 0 {
+		entity.Changed(ctx, db, blueprintName)
+	}
 
 	return err
 }

@@ -703,11 +703,18 @@ func (h documents[S]) Delete(ctx *gofr.Context, identifier, confirm string) erro
 			return err
 		}
 	}
+	deleted := func() {}
+	if h.kind.Deleting != nil {
+		if deleted, err = h.kind.Deleting(ctx, record.Identifier); err != nil {
+			return err
+		}
+	}
 
 	if err := h.store(ctx).Delete(ctx, record.Identifier); err != nil {
 		return err
 	}
 	auth.Record(ctx, p, h.kind.Action(OpDelete), h.target(record.Identifier, h.current(record)), nil)
+	deleted()
 
 	return nil
 }

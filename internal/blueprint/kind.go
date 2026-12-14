@@ -129,24 +129,35 @@ func Published(ctx context.Context, db configdoc.DB) (map[string]Spec, error) {
 	return specs, nil
 }
 
-// deletable refuses while another published blueprint relates to this one.
+// deletable refuses while another published blueprint relates to this
+// one or rolls up its entities.
 func deletable(ctx context.Context, db configdoc.DB, identifier string) error {
 	published, err := Published(ctx, db)
 	if err != nil {
 		return err
 	}
-	var related []string
+	var related, rolling []string
 	for other, spec := range published {
-		if other != identifier && spec.RelatesTo(identifier) {
+		if other == identifier {
+			continue
+		}
+		if spec.RelatesTo(identifier) {
 			related = append(related, other)
 		}
+		if spec.RollsUp(identifier) {
+			rolling = append(rolling, other)
+		}
 	}
-	if len(related) == 0 {
-		return nil
+	switch {
+	case len(related) > 0:
+		slices.Sort(related)
+		return httpx.Conflict("remove the relations to it from " + joinWords(related) + " first")
+	case len(rolling) > 0:
+		slices.Sort(rolling)
+		return httpx.Conflict("remove the rollups of its entities from " + joinWords(rolling) + " first")
 	}
-	slices.Sort(related)
 
-	return httpx.Conflict("remove the relations to it from " + joinWords(related) + " first")
+	return nil
 }
 
 func countEntities(ctx context.Context, db configdoc.DB, identifier string) (int, error) {
@@ -172,9 +183,12 @@ func published(ctx context.Context, db configdoc.DB, previous *Spec, next Spec) 
 		}
 	}
 
-	removedProperties, removedRelations := []string{}, []string{}
+	removedProperties, removedRelations, removedRefreshed := []string{}, []string{}, []string{}
 	for _, prop := range previous.Properties {
 		now, ok := next.property(prop.ID)
+		if prop.Refreshed() && (!ok || !now.Refreshed()) {
+			removedRefreshed = append(removedRefreshed, prop.ID)
+		}
 		switch {
 		case prop.Derived():
 		case prop.IsRelation() && (!ok || now.Relation != prop.Relation || (prop.Many && !now.Many)):
@@ -189,6 +203,18 @@ func published(ctx context.Context, db configdoc.DB, previous *Spec, next Spec) 
 			FROM config_documents b
 			WHERE b.id = e.blueprint_id AND b.kind = $1 AND b.identifier = $2`,
 			Name, next.Identifier, pq.Array(removedProperties), pq.Array(removedRelations)); err != nil {
+			return err
+		}
+	}
+
+	// Values worked out from other entities aren't the entity's own data, so
+	// dropping one doesn't change when it was updated.
+	if len(removedRefreshed) > 0 {
+		if _, err := db.ExecContext(ctx, `
+			UPDATE entities e SET derived = derived - $3::text[]
+			FROM config_documents b
+			WHERE b.id = e.blueprint_id AND b.kind = $1 AND b.identifier = $2 AND e.derived ?| $3::text[]`,
+			Name, next.Identifier, pq.Array(removedRefreshed)); err != nil {
 			return err
 		}
 	}

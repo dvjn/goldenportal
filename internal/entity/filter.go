@@ -78,10 +78,26 @@ type compiler struct {
 	// joins are the scorecards whose results the statement joins, in the
 	// order joinedRow numbers them.
 	joins []string
+	// outer is the entity a rollup is for, whose fields Outer values read,
+	// or nil outside a rollup.
+	outer *outerScope
+	// reads, if set, collects what the statement reads.
+	reads refs
+}
+
+// outerScope is the entity a rollup's query is for: one of spec's, aliased
+// as alias in the statement around the query.
+type outerScope struct {
+	spec  blueprint.Spec
+	alias string
 }
 
 func (c *compiler) field(path string) (field, error) {
-	return reader{specs: c.specs, ladders: c.ladders, strict: c.strict}.read(c.spec, "e", path, c.hops)
+	return c.reader().read(c.spec, "e", path, c.hops)
+}
+
+func (c *compiler) reader() reader {
+	return reader{specs: c.specs, ladders: c.ladders, strict: c.strict, reads: c.reads}
 }
 
 // joined reads a result field of e from its scorecard's result joined
@@ -183,10 +199,16 @@ func (c *compiler) condition(f Filter) (string, error) {
 	if f.ValuesFrom != "" {
 		return "", fmt.Errorf("values on %s names %s, which isn't set here", f.Property, f.ValuesFrom)
 	}
+	if err := c.checkOuter(f); err != nil {
+		return "", err
+	}
 	if err := c.checkScorecard(fld, f); err != nil {
 		return "", err
 	}
 	if fld.result != nil {
+		if _, ok := f.Value.(Outer); ok {
+			return "", fmt.Errorf("%s is read from a scorecard's result, which a rollup can't compare with $entity", f.Property)
+		}
 		return c.resultCondition(fld, f)
 	}
 
@@ -447,7 +469,11 @@ func (c *compiler) follow(f Filter, name, rest string) (string, error) {
 	}
 	// The subquery's aliases shadow the outer ones, so the condition
 	// compiles as it would on target's own entities.
-	inner := &compiler{spec: target, specs: c.specs, ladders: c.ladders, strict: c.strict, args: c.args, conditions: c.conditions, hops: c.hops + 1}
+	inner := &compiler{
+		spec: target, specs: c.specs, ladders: c.ladders, strict: c.strict, args: c.args, conditions: c.conditions, hops: c.hops + 1,
+		outer: c.outer, reads: c.reads,
+	}
+	c.reads.add(Ref{Blueprint: c.spec.Identifier, Property: name})
 	f.Property = rest
 	sql, err := inner.condition(f)
 	c.args, c.conditions = inner.args, inner.conditions
@@ -472,6 +498,9 @@ func (c *compiler) follow(f Filter, name, rest string) (string, error) {
 func (c *compiler) equals(fld field, property string, value any) (string, error) {
 	if value == nil {
 		return "", fmt.Errorf("compare %s with a value, or use exists", property)
+	}
+	if outer, ok := value.(Outer); ok {
+		return c.equalsOuter(fld, outer)
 	}
 	if fld.connection != "" {
 		text, ok := value.(string)
@@ -522,6 +551,9 @@ func (c *compiler) equals(fld field, property string, value any) (string, error)
 
 func (c *compiler) compare(fld field, f Filter) (string, error) {
 	operator := map[string]string{OpGt: ">", OpGte: ">=", OpLt: "<", OpLte: "<="}[f.Op]
+	if outer, ok := f.Value.(Outer); ok {
+		return c.compareOuter(fld, f, outer, operator)
+	}
 	switch {
 	case fld.kind == "number" || fld.kind == "integer":
 		number, ok := f.Value.(float64)

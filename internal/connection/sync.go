@@ -18,6 +18,7 @@ import (
 	"github.com/dvjn/goldenportal/internal/auth"
 	"github.com/dvjn/goldenportal/internal/blueprint"
 	"github.com/dvjn/goldenportal/internal/configdoc"
+	"github.com/dvjn/goldenportal/internal/entity"
 	"github.com/dvjn/goldenportal/internal/filter"
 	"github.com/dvjn/goldenportal/internal/httpx"
 	"github.com/dvjn/goldenportal/internal/telemetry"
@@ -285,6 +286,8 @@ func (s *syncing) finish(ctx context.Context) (_ *Run, err error) {
 	if finishErr := NewStore(s.db).finishRun(context.WithoutCancel(ctx), s.run); finishErr != nil {
 		return nil, errors.Join(err, finishErr)
 	}
+	// What a failed sync wrote before it failed is written all the same.
+	entity.Changed(context.WithoutCancel(ctx), s.db, s.run.changedBlueprints()...)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +370,7 @@ func (s *syncing) pull(ctx context.Context) error {
 				covered = append(covered, r)
 			}
 		}
-		if run.Deleted, err = reconcile(ctx, s.db, s.id, s.spec, covered, report, saw, run.StartedAt); err != nil {
+		if run.Deleted, err = reconcile(ctx, s.db, s.id, s.spec, covered, report, saw, run.StartedAt, run); err != nil {
 			return err
 		}
 	}

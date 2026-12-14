@@ -33,8 +33,46 @@ export type Property = {
   compute?: string;
   // scorecard names the scorecard whose result a scorecard property holds.
   scorecard?: string;
+  rollup?: Rollup;
   display?: Display;
 };
+
+// Rollup works a value out from the entities a query picks: counted,
+// summed up by one op on a path, or the latest one's value at a path.
+export type Rollup = {
+  query: { blueprint: string; filter?: unknown };
+  distinct?: string;
+  sum?: string;
+  avg?: string;
+  min?: string;
+  max?: string;
+  p50?: string;
+  p90?: string;
+  p95?: string;
+  p99?: string;
+  share?: unknown;
+  latest?: string;
+  by?: string;
+};
+
+const rollupPathOps = ["distinct", "sum", "avg", "min", "max", "p50", "p90", "p95", "p99"] as const;
+
+// rollupOp is how a rollup sums up its entities, with the path it reads.
+export function rollupOp(rollup: Rollup): { op: string; path?: string } {
+  if (rollup.latest) return { op: "latest", path: rollup.latest };
+  for (const op of rollupPathOps) {
+    if (rollup[op]) return { op, path: rollup[op] };
+  }
+  return { op: rollup.share ? "share" : "count" };
+}
+
+// describeRollup says what a rollup works out, such as "max releasedAt of
+// release" or "count of tag".
+export function describeRollup(rollup: Rollup) {
+  const { op, path } = rollupOp(rollup);
+  const by = rollup.by ? ` by ${rollup.by}` : "";
+  return `${op}${path ? ` ${path}` : ""}${by} of ${rollup.query.blueprint}`;
+}
 
 // Display is how a property's values look; the type picks anything unset.
 export type Display = {
@@ -178,5 +216,6 @@ export function propertySource(property: Property) {
   if (property.scorecard) return "scorecard";
   if (property.lookup) return "lookup";
   if (property.compute) return "compute";
+  if (property.rollup) return "rollup";
   return "stored";
 }
