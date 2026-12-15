@@ -21,6 +21,7 @@ type prompt struct {
 	prompt  *mcp.Prompt
 	scope   string
 	handler func(bridge) mcp.PromptHandler
+	topics  func(args) []string
 }
 
 // args are a prompt's arguments, as the user gave them.
@@ -31,11 +32,13 @@ func argument(name, description string, required bool) *mcp.PromptArgument {
 }
 
 // authoring is a prompt for building configuration: the task, with the
-// guide and the kind's schema attached, and the steps that keep publishing in the user's hands.
-func authoring(name, title, description, kind string, arguments []*mcp.PromptArgument, task func(args) string) prompt {
+// authoring guide, the kind's schema and the docs pages it needs attached,
+// and the steps that keep publishing in the user's hands.
+func authoring(name, title, description, kind string, arguments []*mcp.PromptArgument, task func(args) string, topics func(args) []string) prompt {
 	return prompt{
 		prompt: &mcp.Prompt{Name: name, Title: title, Description: description, Arguments: arguments},
 		scope:  oauth.ScopeAuthor,
+		topics: topics,
 		handler: func(bridge) mcp.PromptHandler {
 			schema, _ := configdoc.Schema(kind)
 			return func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
@@ -43,11 +46,15 @@ func authoring(name, title, description, kind string, arguments []*mcp.PromptArg
 				if err != nil {
 					return nil, err
 				}
-				return &mcp.GetPromptResult{Description: description, Messages: []*mcp.PromptMessage{
+				messages := []*mcp.PromptMessage{
 					text(task(a) + "\n\n" + authoringSteps),
-					embed(guideURI, "text/plain", authoringHelp),
+					embed(topicURI(authoringTopic), "text/plain", authoringHelp),
 					embed(schemaURI(kind), "application/schema+json", string(schema)),
-				}}, nil
+				}
+				for _, topic := range topics(a) {
+					messages = append(messages, embedGuide(topic))
+				}
+				return &mcp.GetPromptResult{Description: description, Messages: messages}, nil
 			}
 		},
 	}
@@ -81,9 +88,12 @@ var authoringPrompts = []prompt{
 		[]*mcp.PromptArgument{argument("what", "What it catalogs, such as services or teams", true)},
 		func(a args) string {
 			return fmt.Sprintf("Add a blueprint to the catalog for %s.\n\n"+
-				"First see what exists with search and list_blueprints, so it relates to existing blueprints instead of repeating them. "+
-				"Propose its properties and relations and agree them with me before writing it.", a["what"])
-		}),
+				"First see what exists with search and list_blueprints, so it relates to existing blueprints instead of repeating them, "+
+				"and read get_blueprint_usage of any close one: when a blueprint is already filled from the same connection resource, propose extending it instead. "+
+				"Propose its properties and relations and agree them with me before writing it. "+
+				"Give the blueprint and every property a description of what it means to someone reading the catalog.", a["what"])
+		},
+		guideTopics("blueprints")),
 	authoring("add_connection", "Add a connection", "Bring entities into the catalog from a source", "connections",
 		[]*mcp.PromptArgument{
 			argument("connector", "The connector to bring entities in with", true),
@@ -95,11 +105,20 @@ var authoringPrompts = []prompt{
 				task += " that brings in " + a["what"]
 			}
 			return task + ".\n\n" +
-				"Read list_connectors for what it can do and its resources. " +
+				"First see whether a connection already reads this system with list_documents for connections, and reuse it instead of adding another. " +
+				"Read list_connectors for what each connector can do and its resources; before building an http connection, check whether an official connector already reads what's wanted. " +
+				"When an http connection would repeat a resource per project or cluster, or need long jq to shape its items, say so and suggest asking for connector support. " +
 				"Ask whether the source is fetched, sends its changes, or both, and whether a sync should be complete every time or incremental between complete ones. " +
 				"Secrets go in GP_SECRET_* environment variables, never in the document. " +
 				"Once it's published, offer to add sources to existing blueprints that map its resources into their entities, proposing any blueprints that are missing; until then it reads nothing. " +
 				"A connection that takes pushes needs an ingestion token or a signature: offer to create a token, and check_connection once it's published."
+		},
+		func(a args) []string {
+			page := "connectors/" + strings.ToLower(a["connector"])
+			if _, ok := findGuide(page); !ok {
+				page = "connectors/README"
+			}
+			return []string{page, "syncing"}
 		}),
 	authoring("create_scorecard", "Create a scorecard", "Grade a blueprint's entities against standards", "scorecards",
 		[]*mcp.PromptArgument{
@@ -115,17 +134,38 @@ var authoringPrompts = []prompt{
 				"Read the blueprint and its entities with get_catalog first, so criteria use real properties and values entities can actually meet. " +
 				"Each check and when is a filter, as get_catalog takes them; logic a filter can't express belongs in a computed property on the blueprint, which the check then reads. " +
 				"Propose tiers and criteria and agree them with me before writing it."
-		}),
+		},
+		guideTopics("scorecards")),
 	authoring("build_dashboard", "Build a dashboard", "Show what matters on a dashboard", "dashboards",
-		[]*mcp.PromptArgument{argument("goal", "What it shows, and for whom", true)},
+		[]*mcp.PromptArgument{
+			argument("goal", "What it should show", true),
+			argument("audience", "Who opens it, and when", false),
+			argument("decision", "The decision it helps them make", false),
+		},
 		func(a args) string {
-			return "Build a dashboard that shows " + a["goal"] + ".\n\n" +
+			task := "Build a dashboard that shows " + a["goal"] + "."
+			if a["audience"] != "" {
+				task += " It's for " + a["audience"] + "."
+			}
+			if a["decision"] != "" {
+				task += " It helps them decide " + a["decision"] + "."
+			}
+			return task + "\n\n" +
+				"First write a short brief: who opens it, when, the question it answers and the decision it supports. Ask me for whatever of these I haven't given. " +
+				"Check the dashboards that audience already has with list_documents and get_dashboard: when one answers the same question on the same cadence, propose a section in it instead of a new dashboard. " +
+				"Keep the page small, a headline row, a breakdown and one table of what to work on, with every number linking to the entities behind it. " +
+				"Keep the brief as a comment at the top of the YAML; the portal keeps comments. " +
 				"See which blueprints and scorecards hold the data with list_blueprints and search. " +
 				"Widgets never load entities to work on: every number is one the database works out, a count, distinct, sum, avg, min, max, percentile or share, and min or max of a date shows its age. " +
 				"A table column shows a path, formats its value with jq in format, or shows whether each row meets a filter; a row link reads the row's paths, such as {{ url }}. " +
 				"Logic a filter can't express belongs in a computed property on the blueprint. " +
 				"Before publishing, check it with preview_dashboard."
-		}),
+		},
+		guideTopics("dashboards")),
+}
+
+func guideTopics(topics ...string) func(args) []string {
+	return func(args) []string { return topics }
 }
 
 var readingPrompts = []prompt{

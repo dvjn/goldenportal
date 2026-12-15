@@ -130,7 +130,7 @@ var (
 	userToolNames   = append(slices.Clone(sharedToolNames),
 		"list_dashboards", "list_self_service", "run_action", "run_workflow", "get_run", "list_runs", "cancel_run", "retry_run", "list_approvals")
 	builderToolNames = append(slices.Clone(sharedToolNames),
-		"list_documents", "get_document", "get_document_schema", "list_versions", "get_version", "export_document", "export_documents",
+		"get_guide", "list_documents", "get_document", "get_document_schema", "list_versions", "get_version", "export_document", "export_documents",
 		"list_connectors", "get_blueprint_usage", "preview_impact", "preview_dashboard", "list_sync_runs", "list_ingestion_tokens",
 		"validate_document", "save_draft", "discard_draft", "publish_document", "delete_document", "apply_documents", "publish_documents",
 		"sync_connection", "check_connection", "evaluate_scorecard", "create_ingestion_token", "revoke_ingestion_token")
