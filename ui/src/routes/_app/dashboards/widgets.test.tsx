@@ -1463,6 +1463,78 @@ describe("dashboards and page tabs", () => {
     expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
   });
 
+  describe("preview versions", () => {
+    const version = (title: string) => ({
+      version: 1,
+      source: "kind: Dashboard",
+      spec: { ...mine, title },
+      publishedAt: "2026-10-24T09:00:00Z",
+      publishedBy: "ada@example.com",
+    });
+    const pending = (title: string) => ({
+      source: "kind: Dashboard",
+      spec: { ...mine, title },
+      issues: [],
+      updatedAt: "2026-10-24T10:00:00Z",
+      updatedBy: "ada@example.com",
+    });
+    const doc = (published: boolean, draft: boolean): Dashboard => ({
+      identifier: "mine",
+      title: "Mine",
+      published: published ? version("Published Title") : null,
+      draft: draft ? pending("Draft Title") : null,
+      createdAt: "2026-10-24T10:00:00Z",
+    });
+    // The server renders the draft or the published version as asked.
+    const stubs = (dashboard: Dashboard) => ({
+      ...mineStubs,
+      "GET me": ok(ada),
+      "GET dashboards/mine": ok(dashboard),
+      "GET dashboards/mine/versions": ok([]),
+      "GET dashboards/mine/view": (request: Request) => {
+        const isDraft = new URL(request.url).searchParams.get("draft") === "true";
+        return Response.json({
+          data: {
+            ...mine,
+            widgets: [{ ...mine.widgets[0], title: isDraft ? "Draft Widget" : "Published Widget" }],
+          },
+        });
+      },
+    });
+
+    it("shows the draft of a published dashboard by default and switches to the published one", async () => {
+      const user = userEvent.setup();
+      stubApi(stubs(doc(true, true)));
+      renderRoute("/dashboards/mine?tab=preview");
+
+      expect(await screen.findByText("Draft Widget")).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Draft" })).toBeChecked();
+
+      await user.click(screen.getByRole("radio", { name: "Published" }));
+      expect(await screen.findByText("Published Widget")).toBeInTheDocument();
+      expect(screen.queryByText("Draft Widget")).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("radio", { name: "Draft" }));
+      expect(await screen.findByText("Draft Widget")).toBeInTheDocument();
+    });
+
+    it("shows only the published version, with no switch", async () => {
+      stubApi(stubs(doc(true, false)));
+      renderRoute("/dashboards/mine?tab=preview");
+
+      expect(await screen.findByText("Published Widget")).toBeInTheDocument();
+      expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    });
+
+    it("shows only the draft of an unpublished dashboard, with no switch", async () => {
+      stubApi(stubs(doc(false, true)));
+      renderRoute("/dashboards/mine?tab=preview");
+
+      expect(await screen.findByText("Draft Widget")).toBeInTheDocument();
+      expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    });
+  });
+
   it("starts an input at nothing when its default query found none, until cleared", async () => {
     const user = userEvent.setup();
     const requests = stubApi({
