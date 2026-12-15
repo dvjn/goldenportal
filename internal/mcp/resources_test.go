@@ -18,10 +18,10 @@ func TestEachEndpointSaysWhatItsFor(t *testing.T) {
 	user := connect(t, server, userPath, "builder").InitializeResult()
 	builder := connect(t, server, builderPath, "builder").InitializeResult()
 	if !strings.Contains(user.Instructions, "run_action") || !strings.Contains(user.Instructions, "/api/mcp/builder") ||
-		strings.Contains(user.Instructions, "portal://guide/authoring") {
+		strings.Contains(user.Instructions, "portal://guide/authoring") || strings.Contains(user.Instructions, "get_guide") {
 		t.Errorf("user instructions:\n%s", user.Instructions)
 	}
-	if !strings.Contains(builder.Instructions, "portal://guide/authoring") || strings.Contains(builder.Instructions, "run_action") {
+	if !strings.Contains(builder.Instructions, "get_guide") || strings.Contains(builder.Instructions, "run_action") {
 		t.Errorf("builder instructions:\n%s", builder.Instructions)
 	}
 	if user.ServerInfo.Name == builder.ServerInfo.Name {
@@ -67,7 +67,7 @@ func TestResourcesReadAsTheCaller(t *testing.T) {
 		t.Errorf("schema: %v", err)
 	}
 	resources, err := session.ListResources(ctx, nil)
-	if err != nil || len(resources.Resources) != 1+len(documentKinds) {
+	if err != nil || len(resources.Resources) != 1+len(guides)+len(documentKinds) {
 		t.Errorf("resources: %+v, %v", resources, err)
 	}
 
@@ -174,7 +174,7 @@ func TestPromptsCarryWhatTheTaskNeeds(t *testing.T) {
 	task := blueprint.Messages[0].Content.(*mcp.TextContent).Text
 	guide := blueprint.Messages[1].Content.(*mcp.EmbeddedResource).Resource
 	schema := blueprint.Messages[2].Content.(*mcp.EmbeddedResource).Resource
-	if !strings.Contains(task, "for teams") || !strings.Contains(task, "publish only once I agree") || guide.URI != guideURI ||
+	if !strings.Contains(task, "for teams") || !strings.Contains(task, "publish only once I agree") || guide.URI != topicURI(authoringTopic) ||
 		schema.URI != "portal://schemas/blueprints" || !strings.Contains(schema.Text, `"$schema"`) {
 		t.Errorf("add_blueprint = %q, %+v, %+v", task, guide, schema.URI)
 	}

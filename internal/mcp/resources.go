@@ -20,7 +20,6 @@ import (
 // or, for builders, a document's YAML. They only read, so they need
 // portal:read, and every read calls services as the caller, like a tool.
 const (
-	guideURI            = "portal://guide/authoring"
 	documentTemplate    = "portal://documents/{kind}/{identifier}"
 	entityTemplate      = "portal://entities/{blueprint}/{+identifier}"
 	documentURIPrefix   = "portal://documents/"
@@ -38,15 +37,15 @@ func entityURI(blueprint, identifier string) string {
 	return entityURIPrefix + blueprint + "/" + identifier
 }
 
-// addBuilderResources offers builders the authoring guide, each kind's
-// schema and documents, beside entities.
+// addBuilderResources offers builders the authoring guide and the builder
+// docs, each kind's schema and documents, beside entities.
 func addBuilderResources(s *mcp.Server, b bridge) {
 	s.AddResource(&mcp.Resource{
-		URI: guideURI, Name: "authoring", Title: "Authoring guide", MIMEType: "text/plain",
-		Description: "How configuration documents fit together and the steps to change them safely",
+		URI: topicURI(authoringTopic), Name: authoringTopic, Title: authoringTitle, MIMEType: "text/plain", Description: authoringAbout,
 	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		return textResult(guideURI, "text/plain", authoringHelp), nil
+		return textResult(topicURI(authoringTopic), "text/plain", authoringHelp), nil
 	})
+	addGuideResources(s)
 	for _, kind := range documentKinds {
 		uri := schemaURI(kind)
 		schema, _ := configdoc.Schema(kind)
