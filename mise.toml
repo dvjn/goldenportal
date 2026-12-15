@@ -133,14 +133,14 @@ run = "docker compose --env-file configs/.dev.env -f deps.dev.yaml logs -f"
 
 [tasks.fmt]
 description = "Format Go source files"
-run = "gofumpt -w cmd internal migrations deps/mock"
+run = "gofumpt -w cmd internal migrations deps/mock skills"
 
 [tasks.lint]
 description = "Check Go formatting, run go vet, and run the UI checks"
 depends = ["ui:check"]
 run = '''
 set -eu
-unformatted="$(gofumpt -l cmd internal migrations deps/mock)"
+unformatted="$(gofumpt -l cmd internal migrations deps/mock skills)"
 if [ -n "$unformatted" ]; then
   echo "gofumpt would change:" >&2
   echo "$unformatted" >&2

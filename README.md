@@ -61,6 +61,8 @@ AI assistants connect to the portal over MCP, signing in with the portal's own O
 - `/api/mcp` is for everyone. Its tools read the portal's pages, each whole in one call: Home's dashboards, the catalog, an entity's page with its tabs and scorecards, Self-Service, runs and approvals. It runs actions and workflows as the user, and follows their runs.
 - `/api/mcp/builder` is for builders, and refuses members. Its tools change the portal's configuration: blueprints and their sources, connections and their syncs, scorecards and dashboards, through drafts that are validated, previewed for impact and then published.
 
+The `goldenportal-builder` agent skill in this repository teaches agents how to build with the builder server. See [Build With an Agent](docs/setup.md#build-with-an-agent).
+
 ## License
 
 [MIT](LICENSE)
