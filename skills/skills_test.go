@@ -27,10 +27,6 @@ import (
 	"github.com/dvjn/goldenportal/internal/scorecard"
 )
 
-// pendingTools are named by the skill ahead of the server change that adds
-// them; drop each one here once the server has it.
-var pendingTools = map[string]bool{"get_guide": true}
-
 // backticked finds quoted words, and toolShaped those shaped like a tool
 // name: a lowercase word or snake_case name, optionally called with
 // arguments, such as `search` or `get_guide(topic)`. topicPath is a
@@ -66,7 +62,7 @@ func TestSkillsNameOnlyBuilderTools(t *testing.T) {
 					continue
 				}
 				m := toolShaped.FindStringSubmatch(quoted[1])
-				if m == nil || tools[m[1]] || pendingTools[m[1]] || guideTopic(m[1]) {
+				if m == nil || tools[m[1]] || guideTopic(m[1]) {
 					continue
 				}
 				t.Errorf("%s:%d names %s, which the builder MCP server doesn't offer", path, i+1, m[1])
