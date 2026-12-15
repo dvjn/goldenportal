@@ -26,9 +26,7 @@ function DashboardPage() {
   const { tab } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { data: dashboard } = useSuspenseQuery(dashboards.queries.detail(identifier));
-  // The preview shows what the overview does: the published version, or
-  // the draft until there is one.
-  const spec = dashboard.published?.spec ?? dashboard.draft?.spec;
+  const previewable = Boolean(dashboard.published ?? dashboard.draft);
 
   return (
     <DocPage
@@ -53,12 +51,12 @@ function DashboardPage() {
       }
       overview={(spec, doc) => <DashboardOverview spec={spec} dashboard={doc} />}
       extraTabs={
-        spec
+        previewable
           ? [
               {
                 value: "preview",
                 title: "Preview",
-                content: <DashboardPreview spec={spec} draft={!dashboard.published} />,
+                content: <DashboardPreview dashboard={dashboard} />,
               },
             ]
           : []
