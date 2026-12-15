@@ -155,3 +155,16 @@ spec:
 ```
 
 - **Readiness › Evaluate Now**, or wait for the next periodic run. See [Scorecards](scorecards.md).
+
+## Build With an Agent
+
+An AI agent can do these steps for you through the portal's builder MCP server, at `/api/mcp/builder` on the portal's URL. It drafts and previews each document, and publishes only when you agree. Only builders can connect.
+
+1. Add the server to your agent as a remote MCP server over streamable HTTP, such as `https://portal.example.com/api/mcp/builder`. Sign in when the agent first connects, and grant it access to change configuration.
+2. Add the `goldenportal-builder` skill, which teaches the agent how to build well: what to build for a need, when to ask for connector support instead of writing long HTTP config, and how to keep dashboards small.
+
+   ```sh
+   npx skills add dvjn/goldenportal
+   ```
+
+3. Ask for what you need, such as "a dashboard for team leads on CI health", or "review our dashboards".
